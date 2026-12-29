@@ -79,7 +79,7 @@ enum Tool: String, CaseIterable {
         painter.picture = { [weak self] in self?.editor.picture }
         painter.store = { [weak self] in self?.copy?.store }
         painter.mayStart = { [weak self] in self.map { !$0.isWorking && $0.lifted == nil } ?? false }
-        painter.onStroke = { [weak self] in self?.painted($0) }
+        painter.onStroke = { [weak self] in self?.painted($0, $1) }
         painter.onHalf = { [weak self] p in guard let self else { return }; self.keeper.changed(Work(p, film: self.film, origin: self.origin.map { Origin(path: $0.path, stamp: $0.stamp, isChanged: true) })) }
         painter.onRefused = { [weak self] in self?.refused() }
         painter.onShown = { [weak self] in self?.canvas()?.refresh() }
@@ -175,11 +175,10 @@ enum Tool: String, CaseIterable {
         touched()
         frame()
     }
-    private func painted(_ p: Picture) {
-        let kind = brush.kind
+    private func painted(_ p: Picture, _ kind: Brush.Kind) {
         // The tiles are shown already
         editor.commit(kind.title, p)
-        if tool != .rubber, kind != .rubber, kind != .smudge { drawer.used(drawer.content.colour) }
+        if kind != .rubber, kind != .smudge { drawer.used(drawer.content.colour) }
         touched()
         frame()
     }
@@ -325,12 +324,19 @@ enum Tool: String, CaseIterable {
 
     // MARK: Playback
 
+    @ObservationIgnored private var isFraming = false
     private func frame() {
         guard film.isDue() else { return }
         let p = editor.picture, mine = copy
-        frames.async { [weak self] in
-            guard let d = Film.frame(p) else { return }
-            Task { @MainActor in if let self, self.copy === mine, mine != nil { self.film.add(d) } }
+        let keep: @Sendable (Data?) -> Void = { [weak self] d in Task { @MainActor in if let self, let d, self.copy === mine, mine != nil { self.film.add(d) } } }
+        if p.paper.colour != nil {
+            // What the screen shows is blended already; blending a large painting once more after every stroke would take longer than the stroke
+            painter.queue.async { [frames, screen = painter.screen] in if let i = screen.small() { frames.async { keep(Film.frame(i)) } } }
+        } else {
+            // Only one at a time; steps that come meanwhile are left out
+            guard !isFraming else { return }
+            isFraming = true
+            frames.async { [weak self] in keep(Film.frame(p)); Task { @MainActor in self?.isFraming = false } }
         }
     }
 
@@ -531,7 +537,7 @@ enum Tool: String, CaseIterable {
         }
     }
     /// A small picture for the first page.
-    private func look() { if let f = copy?.folder, let d = Film.frame(picture) { try? d.write(to: f.appendingPathComponent("look.jpg")) } }
+    private func look() { if let f = copy?.folder, let d = painter.queue.sync(execute: { painter.screen.small() }).map(Film.frame) ?? Film.frame(picture) { try? d.write(to: f.appendingPathComponent("look.jpg")) } }
     /// Quitting: the painting comes back at the next start.
     func quit() -> Bool {
         drawer.save()

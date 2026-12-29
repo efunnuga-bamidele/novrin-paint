@@ -65,6 +65,17 @@ final class Screen: @unchecked Sendable {
         if all || near == nil { blend(p, rest, [far]); for i in rest { self.far!.valid[i] = true } }
         publish()
     }
+    /// The small picture of everything, as it is shown. nil when there is none, or when the paper is clear and shows a pattern.
+    func small() -> CGImage? {
+        fill()
+        guard let p = picture, p.paper.colour != nil, let t = far?.texture else { return nil }
+        let w = t.width, h = t.height
+        var dots = [UInt32](repeating: 0, count: w * h)
+        t.getBytes(&dots, bytesPerRow: w * 4, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
+        for i in dots.indices { let v = dots[i]; dots[i] = ((v & 1023) * 255 + 511) / 1023 | ((v >> 10 & 1023) * 255 + 511) / 1023 << 8 | ((v >> 20 & 1023) * 255 + 511) / 1023 << 16 | 255 << 24 }
+        guard let from = CGDataProvider(data: dots.withUnsafeBytes { Data($0) } as CFData) else { return nil }
+        return CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4, space: p.space.cg, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue), provider: from, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+    }
     private func publish() {
         var f = Frame()
         if let p = picture {

@@ -57,6 +57,7 @@ public final class Tile: @unchecked Sendable {
         guard !isPublished else { return self }
         isPublished = true
         store.enrol(self)
+        store.brake()
         return self
     }
     /// All dots clear?
@@ -70,11 +71,13 @@ public final class Tile: @unchecked Sendable {
     }
     func read<R>(_ body: (UnsafeRawPointer) throws -> R) rethrows -> R {
         os_unfair_lock_lock(lock)
-        if memory == nil { load() }
+        let wasOut = memory == nil
+        if wasOut { load() }
         pins += 1
         lastUse = store.now
         let p = UnsafeRawPointer(memory!)
         os_unfair_lock_unlock(lock)
+        if wasOut { store.brake() }
         defer { os_unfair_lock_lock(lock); pins -= 1; os_unfair_lock_unlock(lock) }
         return try body(p)
     }
@@ -205,14 +208,24 @@ public final class Store: @unchecked Sendable {
     private var segments: [Segment] = []
     private var nextNumber: UInt32 = 1
     static let segmentSize: UInt64 = 128 << 20
+    #if DEBUG
+    /// For tests: the disk takes nothing.
+    public let refuses = OSAllocatedUnfairLock(initialState: false)
+    #endif
 
     /// Without a folder all stays in memory (small helpers, tests).
     public init(folder: URL?, budget: Int? = nil) {
         self.folder = folder
         let memory = Int(clamping: ProcessInfo.processInfo.physicalMemory)
-        self.budget = budget ?? min(max(memory / 4, 1 << 30), 12 << 30)
+        var most = min(max(memory / 4, 1 << 30), 6 << 30)
+        #if DEBUG
+        // To see how it goes on a Mac with little memory
+        if let n = ProcessInfo.processInfo.environment["NOVRIN_BUDGET"].flatMap(Int.init) { most = n << 20 }
+        #endif
+        self.budget = budget ?? most
         stripes = .allocate(capacity: 64)
         stripes.initialize(repeating: os_unfair_lock(), count: 64)
+        queue.setSpecific(key: Self.isMine, value: true)
     }
     deinit { stripes.deallocate() }
 
@@ -239,6 +252,21 @@ public final class Store: @unchecked Sendable {
     public var onDisk: UInt64 { queue.sync { segments.reduce(0) { $0 + $1.size } } }
     var segmentCount: Int { queue.sync { segments.count } }
 
+    private static let isMine = DispatchSpecificKey<Bool>()
+    private let braking = NSLock()
+    /// After the disk refused, memory is all there is; asked again a little later. Under `braking`.
+    private var isTired = DispatchTime(uptimeNanoseconds: 0)
+    /// One job over many layers can make more than fits. Well over the budget, whoever makes or loads a tile waits until older ones are on the disk.
+    fileprivate func brake() {
+        let most = budget / 4 * 5
+        guard folder != nil, resident > most, !Thread.isMainThread, DispatchQueue.getSpecific(key: Self.isMine) == nil else { return }
+        braking.lock(); defer { braking.unlock() }
+        guard resident > most, isTired < .now() else { return }
+        do { try queue.sync { try flush() } } catch { isTired = .now() + 2 }
+        tick()
+        trim()
+    }
+
     // MARK: Writing, on the queue
 
     /// Writes all tiles that are not on the disk yet.
@@ -261,6 +289,9 @@ public final class Store: @unchecked Sendable {
     }
     private func append(_ all: [(Tile, Packed)]) throws {
         guard !all.isEmpty else { return }
+        #if DEBUG
+        if refuses.withLock({ $0 }) { throw Trouble.disk("The working copy could not be written.", ENOSPC) }
+        #endif
         var bytes: [UInt8] = []
         bytes.reserveCapacity(all.reduce(0) { $0 + $1.1.data.count + Form1.recordHead })
         for (_, p) in all { bytes += p.record }

@@ -76,7 +76,7 @@ extension Desk {
         guard page == .paint, let store = copy?.store else { return }
         leaveMoving(); painter.settle()
         run { [self] in
-            let p = picture
+            let p = picture, mine = copy, version = editor.version
             Task {
                 let r = await Self.apart { () -> Data? in
                     guard let l = try? p.lift(store) else { return nil }
@@ -90,7 +90,8 @@ extension Desk {
                 guard let r else { return say("There is nothing to copy here.") }
                 board.clearContents()
                 board.setData(r, forType: .png)
-                if cuts { work("Cut") { try $0.clear($1) } }
+                // What was painted meanwhile is not on the clipboard: then nothing is cut
+                if cuts, copy === mine, editor.version == version { work("Cut") { try $0.clear($1) } }
             }
         }
     }

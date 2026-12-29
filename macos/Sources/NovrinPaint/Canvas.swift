@@ -66,7 +66,7 @@ final class CanvasView: NSView {
         super.setFrameSize(s)
         guard s.width >= 1, s.height >= 1 else { return }
         camera.size = V(s.width, s.height)
-        if wantsFit { fit() } else { look(camera) }
+        if wantsFit, held == nil { fit() } else { look(camera) }
     }
     override func viewDidChangeBackingProperties() { super.viewDidChangeBackingProperties(); look(camera) }
     override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); followLook(desk.isDark) }
@@ -124,8 +124,14 @@ final class CanvasView: NSView {
 
     // MARK: Pen and mouse
 
+    /// How the canvas lay under the hand when the stroke began, and where this view was in the window.
+    /// The window may get another line, or another size, in the middle of a stroke: the line under the hand must not jump.
+    private var held: (camera: Camera, corner: CGPoint)?
     private func touch(_ e: NSEvent) -> Touch {
-        var t = Touch(camera.toCanvas(at(e)), time: e.timestamp, zoom: camera.zoom)
+        var q = at(e)
+        let camera = held?.camera ?? camera
+        if let held { let c = convert(CGPoint.zero, to: nil); q = q + V(c.x - held.corner.x, held.corner.y - c.y) }
+        var t = Touch(camera.toCanvas(q), time: e.timestamp, zoom: camera.zoom)
         if e.subtype == .tabletPoint {
             t.isPen = true
             t.pressure = pow(min(max(Double(e.pressure), 0), 1), desk.drawer.content.pen)
@@ -144,6 +150,7 @@ final class CanvasView: NSView {
         mouse = q
         switch desk.hand {
         case .brush, .rubber:
+            held = (camera, convert(.zero, to: nil))
             var t = touch(e)
             if e.modifierFlags.contains(.shift), let from = last {
                 // A straight line from where the last stroke ended
@@ -215,6 +222,7 @@ final class CanvasView: NSView {
             last = t.p
             // A pen that leaves reports no pressure any more; the stroke ends where it was
             desk.painter.up(t.isPen ? nil : t)
+            release()
             return placeRing()
         }
         let d = drag
@@ -237,7 +245,8 @@ final class CanvasView: NSView {
     func near(_ e: NSEvent) { isRubberEnd = e.isEnteringProximity && e.pointingDeviceType == .eraser; placeRing() }
     override func menu(for e: NSEvent) -> NSMenu? { desk.page == .paint && touch == nil ? Command.context() : nil }
     /// The app is left in the middle of a stroke.
-    func letGo() { still?.invalidate(); still = nil; touch = nil; desk.painter.up(nil); if case .pan = drag { NSCursor.pop() }; drag = nil; desk.borrowed = nil; toolChanged() }
+    private func release() { guard let h = held else { return }; held = nil; if wantsFit, h.camera.size != camera.size { fit() } }
+    func letGo() { still?.invalidate(); still = nil; touch = nil; desk.painter.up(nil); release(); if case .pan = drag { NSCursor.pop() }; drag = nil; desk.borrowed = nil; toolChanged() }
     override func resignFirstResponder() -> Bool { if desk.borrowed != nil { desk.borrowed = nil; toolChanged() }; return true }
 
     private static func square(_ a: V, _ b: V) -> V { let d = b - a, s = max(abs(d.x), abs(d.y)); return a + V(d.x < 0 ? -s : s, d.y < 0 ? -s : s) }

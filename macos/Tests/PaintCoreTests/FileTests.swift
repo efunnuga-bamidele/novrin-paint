@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import os
 import ImageIO
 @testable import PaintCore
 import Testing
@@ -193,6 +194,26 @@ private func trouble(_ body: () throws -> Void) -> Trouble.Kind? { do { try body
         let many = c.store.onDisk
         for k in 0..<4 { var p = e.picture; try p.fill(Tint(Double(k) / 4, 0, 0), c.store); e.commit("F", p); e.forget(); try c.save(Work(p)) }
         #expect(c.store.onDisk <= many + 1_000_000)
+    }
+    @Test func oneLargeJobStaysNearTheBudget() throws {
+        let few = 12 << 20, c = try WorkCopy.new(in: f.url, budget: few), free = Store(folder: nil), most = OSAllocatedUnfairLock(initialState: 0), ends = OSAllocatedUnfairLock(initialState: false)
+        let watch = DispatchQueue(label: "watch"), done = DispatchSemaphore(value: 0)
+        watch.async { while !ends.withLock({ $0 }) { let n = c.store.resident; most.withLock { $0 = max($0, n) }; usleep(200) }; done.signal() }
+        // Six full layers of 1,500 × 1,500 dots are 108 MB
+        func made(_ s: Store) throws -> PaintCore.Picture {
+            var p = Picture.new(1500, 1500)
+            for i in 0..<6 { if i > 0 { try p.addLayer("L\(i)") }; try p.gradient(V(0, 0), V(1500, 900), Tint(hue: Double(i) / 6, 0.8, 0.9), Tint(0.1, 0.2, 0.3), round: i % 2 == 0, s); p.change(p.active) { $0.opacity = 0.4 } }
+            return try p.turned(.right, s)
+        }
+        let p = try made(c.store), look = everything(p)
+        _ = p.image()
+        ends.withLock { $0 = true }; done.wait()
+        #expect(most.withLock { $0 } < few * 5 / 4 + (8 << 20), "\(most.withLock { $0 } >> 20) MB")
+        #expect(c.store.lost == 0); #expect(look == everything(try made(free)))
+        // A disk that takes nothing: the job still ends, and all is there
+        let d = try WorkCopy.new(in: f.url, budget: few); d.store.refuses.withLock { $0 = true }
+        let q = try made(d.store)
+        #expect(everything(q) == look); #expect(d.store.resident > few); withExtendedLifetime(q) {}
     }
     @Test func lostPartsAreNotSavedSilently() throws {
         let c = try WorkCopy.new(in: f.url, budget: 1 << 20)

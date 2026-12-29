@@ -149,9 +149,13 @@ public extension Film {
         var k = 1
         while max(p.width, p.height) / k > side { k *= 2 }
         // Halving goes by whole steps; what is left is done by macOS
-        guard let i = p.image(shrink: max(1, k / 2)), let c = { () -> CGContext? in
+        return p.image(shrink: max(1, k / 2)).flatMap(frame)
+    }
+    /// The same from a finished picture that is there already.
+    static func frame(_ i: CGImage) -> Data? {
+        guard let c = { () -> CGContext? in
             let s = min(1, Double(side) / Double(max(i.width, i.height))), w = max(1, Int(Double(i.width) * s)), h = max(1, Int(Double(i.height) * s))
-            return CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: p.space.cg, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+            return CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: i.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
         }() else { return nil }
         let r = CGRect(x: 0, y: 0, width: c.width, height: c.height)
         c.interpolationQuality = .high; c.setFillColor(CGColor(gray: 1, alpha: 1)); c.fill(r); c.draw(i, in: r)

@@ -26,7 +26,7 @@ These come before every feature. When a rule and a feature disagree, the feature
 
 ## Memory and the working copy
 
-All tiles belong to one **store**. It writes each new tile, packed, into files in the working folder (`Work/<number>/tiles-….log`, 128 MB each). A tile that is written may be thrown out of memory and is read again when it is needed; those not used for the longest time go first. The limit in memory is a quarter of the Mac's memory, between 1 and 12 GB.
+All tiles belong to one **store**. It writes each new tile, packed, into files in the working folder (`Work/<number>/tiles-….log`, 128 MB each). A tile that is written may be thrown out of memory and is read again when it is needed; those not used for the longest time go first. The limit in memory is a quarter of the Mac's memory, between 1 and 6 GB. One large job can make more than that: when tiles take a quarter more than the limit, whoever makes or loads the next one waits until older ones are on the disk.
 
 The working copy is these files and one small file, `state`, that says which tile lies where. The small file is replaced in one step, after the tiles are on the disk. Files in which nothing is used any more are deleted; files that are mostly unused are packed together.
 
@@ -35,6 +35,8 @@ Packing: the four numbers apart, the difference to the neighbour, high and low b
 When writing fails (disk full), the painting stays in memory, the app says so and tries again. When what cannot be put away is more than half of the Mac's memory, it warns; above 70 % it refuses new layers and strokes until there is room.
 
 **Undo** keeps whole pictures: a list of tiles for each layer. Because tiles never change, a step costs only the tiles that are new in it. It holds up to 500 steps and at most 8 GB of dots before packing, or a quarter of the free disk; the oldest go first. Undo is forgotten when the painting is closed.
+
+All large work (filling, moving, turning, export, saving) runs beside the window, one job after the other; strokes have a queue of their own. A stroke that begins while a job runs is painted when the job is done.
 
 ## How brushes work
 
@@ -61,7 +63,9 @@ Every brush has: size, strength, flow, hardness, shape and angle, grain, scatter
 
 ## Layers
 
-A tree of layers and groups. Each has a name, eye, strength, blend mode, a lock, clipping to the layer below, and can have a mask. Paint layers can lock their clear parts. A group is blended by itself first, then laid down as one.
+A tree of layers and groups. They are blended with each other first, and the result is laid on the paper. So a layer set to multiply darkens the layers below it, not the paper, and an export without paper looks the same.
+
+Each layer has a name, eye, strength, blend mode, a lock, clipping to the layer below, and can have a mask. Paint layers can lock their clear parts. A group is blended by itself first, then laid down as one.
 
 Blending is that of the W3C and PDF rules: normal, multiply, darken, colour burn, screen, lighten, colour dodge, add, overlay, soft light, hard light, difference, exclusion, hue, saturation, colour, luminosity. Clipped layers are blended onto their base first and keep its cover.
 
@@ -98,13 +102,33 @@ The `state` of the working copy has the same form; its lists point into the tile
 
 ## Playback
 
-After each step the finished picture is kept small (at most 960 dots, JPEG), up to 240 pictures. When there are more, every second one is dropped and from then on only every second step is kept. So it stays under about 25 MB, however long the work takes. It can be switched off, played in the app, and exported as a film (H.264).
+After each step the finished picture is kept small (at most 960 dots, JPEG; taken from what the screen shows, so it costs next to nothing), up to 240 pictures. When there are more, every second one is dropped and from then on only every second step is kept. So it stays under about 25 MB, however long the work takes. It can be played in the app, and exported as a film (H.264).
 
 ## Window
 
 Tools at the left, brushes beside them, the canvas in the middle, colour and layers at the right, the settings of the tool above the canvas. The window is dark like the family; the ground around the canvas is a quiet grey that follows light and dark, because colours beside a painting change how it looks.
 
 The canvas is drawn by Metal from one texture for each step of zoom; only tiles that changed and can be seen are blended again, on all cores. At rest nothing runs.
+
+When the window changes in the middle of a stroke (a line of warning, another size), the place of the hand is still counted as at the start of the stroke, so the line does not jump.
+
+**One painting at a time.** The first page shows new, open, the paintings that are kept in the app, and the last files. Leaving a painting never asks: what is not in a file stays in the app until it is saved or deleted there. When a file is opened that has such changes, the app asks which of the two is meant. At the next start the last painting opens by itself. If that should ever stop the app, the start after it shows the first page.
+
+## Measured
+
+On an M1 Max, 8,000 × 8,000 dots, 20 layers that are painted all over, a pen that sends 200 places a second for two seconds across the whole window.
+
+| | 6 GB for tiles (this Mac) | 2 GB (a Mac with 8 GB) |
+|---|---|---|
+| The window's answer to the pen, 99 of 100 | under 10 ms | under 9 ms |
+| Paint finished after the pen went up, whole painting seen | 0.05 to 0.9 s | 0.06 to 0.65 s |
+| The same, zoomed in | 0.04 to 0.12 s | 0.03 to 0.11 s |
+| Memory of the app after ten strokes | 6.8 GB | 2.2 GB |
+| Undo | 0.05 s | 0.05 s |
+| Saving | 0.5 s | 0.6 s |
+| At rest | 0.2 % of one core | 0.3 % |
+
+One pencil run had single answers of 30 to 55 ms. The strokes are 300 points to each side in two seconds, so with the whole painting in view they cross about 3,000 to 8,000 dots; brushes were 40 to 1,500 dots wide. The painting was made of colour gradients, which pack well: 600 MB on the disk. A real painting takes more.
 
 ## Parts
 

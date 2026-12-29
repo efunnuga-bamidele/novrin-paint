@@ -8,8 +8,8 @@ import os
     enum Event { case down(Touch, Brush, Tint, erases: Bool), move(Touch), up(Touch?) }
     /// Everything on this queue belongs to `Room`.
     nonisolated let queue = DispatchQueue(label: "org.novrin.paint.strokes", qos: .userInteractive)
-    private final class Room: @unchecked Sendable { var stroke: Stroke?, picture: Picture?, touched = Set<Int>(), since = ContinuousClock.now, isRefused = false }
-    private struct Done: Sendable { var final: Picture?, half: Picture?, isRefused = false, ended = false }
+    private final class Room: @unchecked Sendable { var stroke: Stroke?, picture: Picture?, touched = Set<Int>(), since = ContinuousClock.now, isRefused = false, kind = Brush.Kind.round }
+    private struct Done: Sendable { var final: Picture?, half: Picture?, isRefused = false, ended = false, kind = Brush.Kind.round }
     private nonisolated let room = Room(), box = OSAllocatedUnfairLock<Done?>(initialState: nil)
     let screen: Screen
     private var events: [Event] = [], isBusy = false, isWaiting = false
@@ -19,7 +19,8 @@ import os
     var pause = Duration.seconds(4)
 
     var picture: () -> Picture? = { nil }, store: () -> Store? = { nil }
-    var onStroke: (Picture) -> Void = { _ in }, onHalf: (Picture) -> Void = { _ in }, onRefused: () -> Void = {}, onShown: () -> Void = {}
+    /// The painting after a stroke, and the brush that made it.
+    var onStroke: (Picture, Brush.Kind) -> Void = { _, _ in }, onHalf: (Picture) -> Void = { _ in }, onRefused: () -> Void = {}, onShown: () -> Void = {}
     var mayStart: () -> Bool = { true }
 
     init(_ s: Screen) { screen = s }
@@ -46,7 +47,7 @@ import os
             for e in some {
                 switch e {
                 case .down(let t, let b, let c, let erases):
-                    room.picture = from; room.touched = []; room.since = .now
+                    room.picture = from; room.kind = b.kind; room.touched = []; room.since = .now
                     room.stroke = from.flatMap { $0.isLocked($0.active) ? nil : Stroke($0, b, c, store, erases: erases, at: t.p) }
                     room.isRefused = room.stroke == nil; done.isRefused = room.isRefused
                     touches.append(t)
@@ -54,7 +55,7 @@ import os
                 case .up(let t):
                     if let t { touches.append(t) }
                     paint()
-                    if let s = room.stroke, var p = room.picture { ids += s.finish(); p.set(target: s.laid(isFinal: true)); done.final = p; room.picture = p }
+                    if let s = room.stroke, var p = room.picture { ids += s.finish(); p.set(target: s.laid(isFinal: true)); done.final = p; done.kind = room.kind; room.picture = p }
                     room.stroke = nil; done.ended = true
                 }
             }
@@ -75,7 +76,7 @@ import os
     private func take() {
         guard let d = box.withLock({ let d = $0; $0 = nil; return d }) else { return }
         isBusy = false
-        if let p = d.final { onStroke(p) }
+        if let p = d.final { onStroke(p, d.kind) }
         if let p = d.half { onHalf(p) }
         if d.isRefused { isDown = false; events = Array(events.drop { if case .down = $0 { return false }; return true }); onRefused() }
         onShown()
