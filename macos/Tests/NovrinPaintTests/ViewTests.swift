@@ -1,3 +1,6 @@
+import AppKit
+import NovrinKit
+import Metal
 import CoreGraphics
 import Foundation
 import PaintCore
@@ -58,5 +61,31 @@ private func near(_ a: V, _ b: V, _ e: Double = 1e-6) -> Bool { (a - b).length <
         #expect(d.content.pen == 1.5); #expect(PaintCore.Brush.box.contains { $0.id == d[d.content.brush].id })
         try Data("junk".utf8).write(to: u.appendingPathComponent("drawer.json"))
         #expect(Drawer(.init(url: u)).content.pen == 1)
+    }
+    @Test func brushesThatAreNotUnderstoodAreKeptAside() throws {
+        let u = FileManager.default.temporaryDirectory.appendingPathComponent("paint-drawer-\(UUID().uuidString)"); defer { try? FileManager.default.removeItem(at: u) }
+        let d = Drawer(.init(url: u)); #expect(d.notice == nil); let id = d.keep(d.content.brushes[0], as: "Mine"); d.save()
+        #expect(Drawer(.init(url: u)).notice == nil)
+        let file = u.appendingPathComponent("drawer.json"); var all = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as! [String: Any], b = all["brushes"] as! [[String: Any]]
+        b[b.count - 1]["kind"] = "from tomorrow"; all["brushes"] = b; let old = try JSONSerialization.data(withJSONObject: all); try old.write(to: file)
+        let e = Drawer(.init(url: u)); #expect(e.notice != nil && !e.content.brushes.contains { $0.id == id }); e.save()
+        let kept = try FileManager.default.contentsOfDirectory(atPath: u.path).filter { $0.hasPrefix("drawer.json.kept-") }
+        #expect(kept.count == 1); #expect(try Data(contentsOf: u.appendingPathComponent(kept[0])) == old)
+        // No more than the next start reads
+        for _ in 0..<600 { e.keep(e.content.brushes[0], as: "x") }; #expect(e.content.brushes.count == 500)
+    }
+    @Test func aNameIsOnlyForThePaintingItWasChosenFor() async throws {
+        let f = FileManager.default.temporaryDirectory.appendingPathComponent("paint-next-\(UUID().uuidString)"); defer { try? FileManager.default.removeItem(at: f) }
+        for n in 0..<8 {
+            let d = Desk(AppFolder(url: f.appendingPathComponent("app\(n)")), Screen(MTLCreateSystemDefaultDevice()!)); d.ask = { _ in .alertThirdButtonReturn }
+            let u = f.appendingPathComponent("f\(n).npaint")
+            await d.new(300, 300, space: .standard, paper: Paper(), dpi: 72)
+            d.work("Slow") { p, s in Thread.sleep(forTimeInterval: 0.2); try p.fill(.black, s) }
+            let save = Task { await d.save(to: u, replacing: true) }
+            try await Task.sleep(for: .milliseconds(3))
+            await d.new(64, 64, space: .standard, paper: Paper(), dpi: 72)
+            let r = await save.value, w = try? PaintingFile.open(u, Store(folder: nil)).work.picture.width
+            #expect(r == .saved ? w == 300 : w == nil)
+        }
     }
 }

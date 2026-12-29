@@ -15,6 +15,8 @@ import PaintCore
     @ObservationIgnored private var first: Date?
     @ObservationIgnored private var timer: Task<Void, Never>?
     @ObservationIgnored private var isWriting = false
+    /// Goes up with everything that was written while somebody waited: what began before that is old.
+    @ObservationIgnored private var finished = 0
     /// Only for this: a file of the user on a slow disk can never hold it up.
     @ObservationIgnored private let queue = DispatchQueue(label: "org.novrin.paint.keeper", qos: .utility)
     @ObservationIgnored var onWritten: () -> Void = {}
@@ -36,12 +38,14 @@ import PaintCore
         guard let copy, let w = next, !isWriting else { return }
         timer?.cancel(); timer = nil
         next = nil; first = nil; isWriting = true
+        let number = finished
         queue.async { [weak self] in
             let r = Result { try copy.save(w); copy.store.trim() }
-            Task { @MainActor in self?.wrote(copy, w, r) }
+            Task { @MainActor in self?.wrote(copy, w, r, number) }
         }
     }
-    private func wrote(_ c: WorkCopy, _ w: Work, _ r: Result<Void, any Error>) {
+    private func wrote(_ c: WorkCopy, _ w: Work, _ r: Result<Void, any Error>, _ number: Int) {
+        guard number == finished else { isWriting = false; return plan(problem == nil ? pause : retry) }
         guard c === copy else { isWriting = false; return plan(0) }
         isWriting = false
         switch r {
@@ -58,6 +62,7 @@ import PaintCore
         guard let copy else { return true }
         timer?.cancel(); timer = nil
         let r = queue.sync { Result { try copy.save(w) } }
+        finished += 1
         next = nil; first = nil; isDirty = false
         if case .failure(let e) = r { problem = (e as? Trouble)?.text ?? e.localizedDescription; next = w; first = .now; isDirty = true; plan(retry); return false }
         problem = nil

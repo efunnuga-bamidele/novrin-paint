@@ -81,9 +81,10 @@ enum Tool: String, CaseIterable {
         painter.store = { [weak self] in self?.copy?.store }
         painter.mayStart = { [weak self] in self.map { !$0.isWorking && $0.lifted == nil } ?? false }
         painter.onStroke = { [weak self] in self?.painted($0, $1) }
-        painter.onHalf = { [weak self] p in guard let self else { return }; self.keeper.changed(Work(p, film: self.film, origin: self.origin.map { Origin(path: $0.path, stamp: $0.stamp, isChanged: true) })) }
+        painter.onHalf = { [weak self] p in guard let self else { return }; self.keeper.changed(Work(p, film: self.film, origin: self.origin.map { var o = $0; o.isChanged = true; return o })) }
         painter.onRefused = { [weak self] in self?.refused() }
         painter.onShown = { [weak self] in self?.canvas()?.refresh() }
+        drawer.onTrouble = { [weak self] in self?.say($0, long: true) }
         keeper.onWritten = { [weak self] in self?.measure() }
     }
 
@@ -367,7 +368,7 @@ enum Tool: String, CaseIterable {
         film = w.film; origin = w.origin
         keeper.open(c)
         page = .paint
-        rest = nil; lifted = nil; form = nil; crop = nil
+        lifted = nil; form = nil; crop = nil
         if tool == .move || tool == .crop { tool = .brush }
         painter.show(w.picture, nil, choice: true)
         canvas()?.opened()
@@ -394,6 +395,7 @@ enum Tool: String, CaseIterable {
         remember()
         if let l = lefts.first(where: { $0.id == asked }) { await reopen(l) }
         isReady = true
+        if let n = drawer.notice { drawer.notice = nil; tell("Something is wrong with your brushes.", n) }
     }
     /// Work that waits for a disk, away from the main thread and from Swift's few threads.
     nonisolated static func apart<T: Sendable>(_ f: @escaping @Sendable () -> T) async -> T { await withCheckedContinuation { c in DispatchQueue(label: "org.novrin.paint.apart", qos: .userInitiated).async { c.resume(returning: f()) } } }
@@ -482,30 +484,30 @@ enum Tool: String, CaseIterable {
 
     enum Saved { case saved, stopped, failed }
     @ObservationIgnored private var saves = 0
-    /// The file that the user wanted without the lost parts, and how many were lost then.
-    @ObservationIgnored private var rest: (path: String, lost: Int)?
     /// Saves into a file. The painting can be worked on meanwhile.
-    func save(to u: URL, replacing: Bool, isRest: Bool = false) async -> Saved {
+    func save(to u: URL, replacing: Bool, losing: Int? = nil) async -> Saved {
+        guard page == .paint, let mine = copy else { return .failed }
         leaveMoving()
         // One save after the other: the second must know the file that the first one made
         while isWorking || isSaving { try? await Task.sleep(for: .milliseconds(10)) }
-        guard page == .paint, let mine = copy else { return .failed }
+        // The name was chosen for this painting, not for the one that came meanwhile
+        guard page == .paint, copy === mine else { tell("“\(u.lastPathComponent)” was not saved.", "Another painting was opened before it could begin. The one before is kept in the app, on the first page."); return .failed }
         painter.settle()
         let isOwn = origin?.path == u.path, expected = isOwn ? origin?.stamp : nil
         let w = Work(editor.picture, film: film), version = changes
-        // What was lost is known to the user already, and this file is the one without it
-        if isOwn || isRest, let r = rest, r.path == u.path, r.lost == mine.store.lost { mine.store.acceptLoss() }
+        // What is clear in this file already, or what the user has just agreed to
+        let known = losing ?? (isOwn ? origin?.lost : nil) ?? 0
         saves += 1
         progress = 0; busy = "Saving…"
         let count: @Sendable (Double) -> Void = { [weak self] p in Task { @MainActor in if self?.busy != nil { self?.progress = p } } }
-        let r = await Self.apart { Result { try PaintingFile.save(w, to: u, expected: expected, replacing: replacing, progress: count) } }
+        let r = await Self.apart { Result { try PaintingFile.save(w, to: u, expected: expected, replacing: replacing, losing: known, progress: count) } }
         saves -= 1
-        mine.store.acceptLoss(false)
         progress = nil; busy = nil
         guard copy === mine else { return .failed }
         switch r {
         case .success(let stamp):
             origin = Origin(path: u.path, stamp: stamp, isChanged: changes != version)
+            if known > 0 { origin?.lost = known }
             keeper.changed(Work(editor.picture, film: film, origin: origin))
             drawer.opened(u, w.picture.width, w.picture.height)
             say("Saved.")
@@ -518,13 +520,17 @@ enum Tool: String, CaseIterable {
                 a.addButton(withTitle: "Save as Another File…"); a.addButton(withTitle: "Replace It").hasDestructiveAction = true; a.addButton(withTitle: "Cancel")
                 switch ask(a) { case .alertFirstButtonReturn: return await saveAs(); case .alertSecondButtonReturn: return await save(to: u, replacing: true); default: return .stopped }
             }
-            if t?.kind == .damaged, let s = copy?.store, s.lost > 0 {
-                a.informativeText = "Some parts of the painting could not be read back from the disk. The app can save the rest; the missing parts will be clear. Choose a new name, so that an older file stays complete."
+            if t?.kind == .damaged, mine.store.lost > known {
+                // All of it is read once, so that the question names everything that is missing
+                saves += 1; busy = "Reading the painting…"
+                let lost = await Self.apart { PaintingFile.lost(w.picture) }
+                saves -= 1; busy = nil
+                guard copy === mine else { return .failed }
+                a.informativeText = "\(lost) part\(lost == 1 ? "" : "s") of 128 × 128 dots of the painting could not be read back from the disk. The app can save the rest; the missing parts will be clear. Choose a new name, so that an older file stays complete."
                 a.addButton(withTitle: "Save the Rest…"); a.addButton(withTitle: "Cancel")
                 guard ask(a) == .alertFirstButtonReturn, let to = askPlace(name) else { return .stopped }
                 // Only for this one file, and only for what is known now
-                rest = (to.path, s.lost)
-                return await save(to: to, replacing: true, isRest: true)
+                return await save(to: to, replacing: true, losing: lost)
             }
             a.addButton(withTitle: "Save as Another File…"); a.addButton(withTitle: "Cancel")
             return ask(a) == .alertFirstButtonReturn ? await saveAs() : .failed
@@ -534,6 +540,14 @@ enum Tool: String, CaseIterable {
     func save() async -> Saved { if let f = file { return await save(to: f, replacing: false) }; return await saveAs() }
     func saveAs() async -> Saved { guard let u = askPlace(name) else { return .stopped }; return await save(to: u, replacing: true) }
     var isSaving: Bool { saves > 0 }
+    /// How many lost parts the user knows of and goes on without; nil when they do not want to.
+    func mayLose(_ what: String) -> Int? {
+        guard let n = copy?.store.lost, n > origin?.lost ?? 0 else { return copy?.store.lost ?? 0 }
+        let a = NSAlert()
+        a.messageText = "Parts of this painting are missing."; a.informativeText = "\(n) part\(n == 1 ? "" : "s") of 128 × 128 dots could not be read back from the disk and are clear now."
+        a.addButton(withTitle: what + " Without Them"); a.addButton(withTitle: "Cancel")
+        return ask(a) == .alertFirstButtonReturn ? n : nil
+    }
 
     /// Before another painting comes. What is not in a file is kept in the app; nothing gets lost without a word.
     /// False when something is still going on.

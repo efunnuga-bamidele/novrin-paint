@@ -22,9 +22,11 @@ public final class WorkCopy: @unchecked Sendable {
     }
     /// A new empty one in the folder of all working copies.
     public static func new(in root: URL, budget: Int? = nil) throws -> WorkCopy {
-        let f = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        do { try FileManager.default.createDirectory(at: f, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]) } catch { throw Trouble(.disk, "The app's own folder cannot be written. \(error.localizedDescription)") }
-        guard let l = take(f) else { throw Trouble.disk("The working copy could not be written.") }
+        // It gets its name when it is locked: another copy of the app takes an empty one that nobody holds for a leftover
+        let name = UUID().uuidString, f = root.appendingPathComponent(name, isDirectory: true), young = root.appendingPathComponent("." + name, isDirectory: true)
+        do { try FileManager.default.createDirectory(at: young, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]) } catch { throw Trouble(.disk, "The app's own folder cannot be written. \(error.localizedDescription)") }
+        guard let l = take(young) else { throw Trouble.disk("The working copy could not be written.") }
+        guard rename(young.path, f.path) == 0 else { let t = Trouble.disk("The working copy could not be written."); close(l); try? FileManager.default.removeItem(at: young); throw t }
         return WorkCopy(f, l, budget: budget)
     }
     /// Working copies that nobody has open, the newest first.
@@ -75,8 +77,11 @@ public final class WorkCopy: @unchecked Sendable {
             return (out, missing)
         }
         c.store.settle(named: named)
+        // Lost before, and painted over since: the painting is still not the one of the file
+        let before = max(0, min(i.lost ?? 0, 1 << 30)), known = max(0, r.work.origin?.lost ?? 0)
+        if r.missing == 0, before <= known { c.store.remember(lost: before) }
         c.store.queue.sync { c.written = r.work }
-        return (c, r.work, r.missing)
+        return (c, r.work, r.missing + max(0, before - known))
     }
 
     /// Writes what is new, and then the state. Waits for the disk: not on the main thread while painting.
@@ -86,7 +91,7 @@ public final class WorkCopy: @unchecked Sendable {
             try store.sync()
             let new = folder.appendingPathComponent("state.new")
             unlink(new.path)
-            try PaintingFile.write(w, to: new, inWorkFolder: true)
+            try PaintingFile.write(w, to: new, inWorkFolder: true, lost: store.lost)
             if rename(new.path, folder.appendingPathComponent("state").path) != 0 { throw Trouble.disk("The working copy could not be written.") }
             var numbers = Set<UInt32>()
             func each(_ s: Sheet?) { for case let t? in s?.tiles ?? [] { if let p = t.spot { numbers.insert(p.segment.number) } } }

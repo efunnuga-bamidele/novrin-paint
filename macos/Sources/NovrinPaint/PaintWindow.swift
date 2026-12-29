@@ -59,12 +59,12 @@ import UniformTypeIdentifiers
         desk.leaveMoving()
         desk.run { [self] in
             desk.painter.settle()
-            guard let u = place(desk.name, e.kind.type, "The painting itself stays as it is.") else { return }
+            guard let lost = desk.mayLose("Export"), let u = place(desk.name, e.kind.type, "The painting itself stays as it is.") else { return }
             let p = desk.picture
             desk.say("Writing “\(u.lastPathComponent)”…", long: true)
             writing.enter()
             queue.async { [writing, results, weak self] in
-                results.add(u, Result { try e.write(p, to: u) })
+                results.add(u, Result { try e.write(p, to: u, losing: lost) })
                 writing.leave()
                 Task { @MainActor in self?.report() }
             }
@@ -117,5 +117,5 @@ import UniformTypeIdentifiers
         op?.jobTitle = Self.safe(desk.name)
         return op
     }
-    func printPainting() { guard let op = printing() else { return desk.tell("This cannot be printed.", "The page could not be made.") }; op.runModal(for: window, delegate: nil, didRun: nil, contextInfo: nil) }
+    func printPainting() { guard let op = printing() else { return desk.tell("This cannot be printed.", "The page could not be made.") }; guard desk.mayLose("Print") != nil else { return }; op.runModal(for: window, delegate: nil, didRun: nil, contextInfo: nil) }
 }

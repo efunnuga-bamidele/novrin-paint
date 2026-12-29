@@ -242,6 +242,32 @@ private func trouble(_ body: () throws -> Void) -> Trouble.Kind? { do { try body
         #expect(!WorkCopy.delete(left: u)); #expect(FileManager.default.fileExists(atPath: u.path))
         c = nil; #expect(WorkCopy.delete(left: u)); #expect(!FileManager.default.fileExists(atPath: u.path))
     }
+    func spoil(_ c: WorkCopy, all: Bool) { for n in try! FileManager.default.contentsOfDirectory(atPath: c.folder.path) where n.hasPrefix("tiles-") { let u = c.folder.appendingPathComponent(n).path; if all { truncate(u, 200) } else { let h = open(u, O_WRONLY); var j = [UInt8](repeating: 7, count: 4000); pwrite(h, &j, 4000, 100); close(h) } } }
+    @Test func onlyTheLossThatIsKnownIsAccepted() throws {
+        let c = try WorkCopy.new(in: f.url), u = f["a.npaint"], pic = f["a.png"]
+        var p = Picture.new(600, 600); p.paint(.standard(.oil), .black, c.store, hand { V(50 + 500 * $0, 50 + 500 * $0) })
+        let stamp = try PaintingFile.save(Work(p), to: u, expected: nil), good = try Data(contentsOf: u)
+        try Export().write(p, to: pic); let seen = try Data(contentsOf: pic)
+        try c.save(Work(p)); c.store.tick(); c.store.trim(to: 0); spoil(c, all: false); _ = p.image()
+        let known = c.store.lost; #expect(known > 0); c.store.tick(); c.store.trim(to: 0); spoil(c, all: true)
+        #expect(trouble { try PaintingFile.save(Work(p), to: u, expected: stamp, losing: known) } == .damaged); #expect(try Data(contentsOf: u) == good)
+        let all = PaintingFile.lost(p); #expect(all > known && all == p.layers[0].sheet.tiles.compactMap { $0 }.count)
+        #expect(trouble { try Export().write(p, to: pic) } == .damaged); #expect(try Data(contentsOf: pic) == seen)
+        try Export().write(p, to: pic, losing: all); try PaintingFile.save(Work(p), to: f["rest.npaint"], expected: nil, losing: all)
+    }
+    @Test(arguments: [false, true]) func aLossIsRememberedAfterAStart(isKnown: Bool) throws {
+        var c: WorkCopy? = try WorkCopy.new(in: f.url); let folder = c!.folder
+        var p = Picture.new(600, 600); p.paint(.standard(.oil), .black, c!.store, hand { V(50 + 500 * $0, 50 + 500 * $0) })
+        try c!.save(Work(p)); c!.store.tick(); c!.store.trim(to: 0); spoil(c!, all: false); _ = p.image()
+        let n = c!.store.lost; #expect(n > 0)
+        // Painted over: all tiles are good again, but not what they were
+        try p.fill(.white, c!.store)
+        var o = Origin(path: "/x/y", stamp: nil, isChanged: true); if isKnown { o.lost = n }
+        try c!.save(Work(p, origin: o)); c = nil
+        let r = try WorkCopy.reopen(folder)
+        // What the file lacks as well by the user's wish is no reason to part from it
+        #expect(isKnown ? r.missing == 0 && r.copy.store.lost == n : r.missing == n)
+    }
     @Test func lostPartsAreNotSavedSilently() throws {
         let c = try WorkCopy.new(in: f.url, budget: 1 << 20)
         var p = Picture.new(600, 600); p.paint(.standard(.oil), .black, c.store, hand { V(50 + 500 * $0, 50 + 500 * $0) })
@@ -250,8 +276,7 @@ private func trouble(_ body: () throws -> Void) -> Trouble.Kind? { do { try body
         _ = p.image(); #expect(c.store.lost > 0)
         let u = f["x.npaint"]
         #expect(trouble { try PaintingFile.save(Work(p), to: u, expected: nil) } == .damaged); #expect(!FileManager.default.fileExists(atPath: u.path))
-        c.store.acceptLoss()
-        try PaintingFile.save(Work(p), to: u, expected: nil); #expect(try PaintingFile.open(u, Store(folder: nil)).missing == 0)
+        try PaintingFile.save(Work(p), to: u, expected: nil, losing: c.store.lost); #expect(try PaintingFile.open(u, Store(folder: nil)).missing == 0)
     }
 }
 private extension Picture { func keep() {} }

@@ -32,7 +32,7 @@ struct Recent: Codable, Equatable, Identifiable { var path: String, width: Int, 
             // What cannot be read is left out; the rest stays
             struct Soft<T: Decodable>: Decodable { let v: T?; init(from d: any Decoder) { v = try? T(from: d) } }
             let c = try d.container(keyedBy: CodingKeys.self)
-            if let b = try? c.decode([Soft<Brush>].self, forKey: .brushes).compactMap(\.v) { brushes = Array(b.prefix(500)) }
+            if let b = try? c.decode([Soft<Brush>].self, forKey: .brushes).compactMap(\.v) { brushes = Array(b.prefix(Drawer.most)) }
             for b in Brush.box where !brushes.contains(where: { $0.id == b.id }) { brushes.append(b) }
             brush = (try? c.decode(UUID.self, forKey: .brush)) ?? brush; rubber = (try? c.decode(UUID.self, forKey: .rubber)) ?? rubber
             colour = (try? c.decode(Tint.self, forKey: .colour)) ?? colour; other = (try? c.decode(Tint.self, forKey: .other)) ?? other
@@ -49,16 +49,42 @@ struct Recent: Codable, Equatable, Identifiable { var path: String, width: Int, 
     private var waiting: Task<Void, Never>?
     /// The file was there but could not be read: nothing is written over it.
     private var isKept = false
+    /// What the user should know about the brushes and palettes, once.
+    var notice: String?
+    nonisolated static let most = 500
+    var isFull: Bool { content.brushes.count >= Self.most }
 
     init(_ folder: AppFolder) {
         store = JSONStore(folder: folder, name: "drawer.json")
-        do { if case .value(let v) = try store.load() { content = v } else { content = Content() } } catch { content = Content(); isKept = true }
+        let old = try? Data(contentsOf: folder.file("drawer.json"))
+        do {
+            switch try store.load() {
+            case .value(let v):
+                content = v
+                // Something in it is not understood here, such as a brush of a newer version: the file as it was stays beside the new one
+                if let old, let all = try? JSONSerialization.jsonObject(with: old) as? [String: Any], Self.misses(all["brushes"], v.brushes.map(\.id)) || Self.misses(all["palettes"], v.palettes.map(\.id)) {
+                    let name = "drawer.json.kept-\(UUID().uuidString.prefix(8))"
+                    do { try folder.write(old, to: name); notice = "Some brushes or palettes could not be read. They are kept in “\(name)” in the app's folder." } catch { isKept = true; notice = "Some brushes or palettes could not be read. So that they are not lost, changes to brushes are not kept this time." }
+                }
+            case .missing: content = Content()
+            case .damaged(let u): content = Content(); notice = "The file with your brushes and palettes is damaged. It was kept as “\(u.lastPathComponent)” in the app's folder, and the app begins with its own brushes."
+            }
+        } catch { content = Content(); isKept = true; notice = "Your brushes and palettes could not be read. So that they are not lost, changes to brushes are not kept this time." }
         if !content.brushes.contains(where: { $0.id == content.brush }) { content.brush = Brush.box[6].id }
         if content.brushes.first(where: { $0.id == content.rubber })?.kind != .rubber { content.rubber = Brush.box[18].id }
         if !content.palettes.contains(where: { $0.id == content.palette }) { content.palette = content.palettes[0].id }
     }
     private func saveSoon() { waiting?.cancel(); waiting = Task { [weak self] in try? await Task.sleep(for: .seconds(1)); if !Task.isCancelled { self?.save() } } }
-    func save() { waiting?.cancel(); waiting = nil; if !isKept { try? store.save(content) } }
+    func save() { waiting?.cancel(); waiting = nil; guard !isKept else { return }; do { try store.save(content); hasFailed = false } catch { if !hasFailed { hasFailed = true; onTrouble("Your brushes and palettes could not be kept. \(error.localizedDescription)") } } }
+    private var hasFailed = false
+    @ObservationIgnored var onTrouble: (String) -> Void = { _ in }
+    /// Whether the file names something that is not here.
+    private static func misses(_ a: Any?, _ here: [UUID]) -> Bool {
+        guard let a else { return false }
+        guard let all = a as? [Any] else { return true }
+        let ids = Set(here)
+        return all.contains { (($0 as? [String: Any])?["id"] as? String).flatMap(UUID.init).map { !ids.contains($0) } ?? true }
+    }
 
     subscript(b: UUID) -> Brush {
         get { content.brushes.first { $0.id == b } ?? Brush.box[6] }
@@ -67,6 +93,8 @@ struct Recent: Codable, Equatable, Identifiable { var path: String, width: Int, 
     static func isOwn(_ id: UUID) -> Bool { !Brush.box.contains { $0.id == id } }
     /// A new brush with the settings of another.
     @discardableResult func keep(_ b: Brush, as name: String) -> UUID {
+        // The next start would read no more than this
+        if isFull { onTrouble("There are \(Self.most) brushes already. Delete one first."); return b.id }
         var n = b
         n.id = UUID(); n.name = name.trimmingCharacters(in: .whitespaces).isEmpty ? "My \(b.name.lowercased())" : name
         content.brushes.append(n.checked)

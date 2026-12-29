@@ -51,8 +51,10 @@ public struct Export: Sendable, Equatable {
         return o
     }
     /// Writes a new file and puts it in its place in one step.
-    public func write(_ p: Picture, to url: URL, isGoing: @escaping @Sendable () -> Bool = { true }) throws {
+    /// `losing`: so many lost parts the user knows of.
+    public func write(_ p: Picture, to url: URL, losing known: Int = 0, isGoing: @escaping @Sendable () -> Bool = { true }) throws {
         let d = try data(p, isGoing: isGoing)
+        if let s = p.store, s.lost > known { throw Trouble(.damaged, "Some parts of the painting could not be read back from the disk. Nothing was written. Export it again to write it without them.") }
         do { try d.write(to: url, options: .atomic) } catch { throw Trouble(.disk, "“\(url.lastPathComponent)” could not be written. \(error.localizedDescription)") }
     }
 }

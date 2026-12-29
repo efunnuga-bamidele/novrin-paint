@@ -95,8 +95,8 @@ public final class Tile: @unchecked Sendable {
         memory = m
         store.count(bytes)
     }
-    /// The packed content, for a file. Throws when it was lost.
-    func packed() throws -> Packed {
+    /// The packed content, for a file. Throws when it was lost, unless so many losses are known to the user.
+    func packed(losing known: Int = 0) throws -> Packed {
         os_unfair_lock_lock(lock)
         let at = place, lost = isLost
         os_unfair_lock_unlock(lock)
@@ -114,7 +114,7 @@ public final class Tile: @unchecked Sendable {
         os_unfair_lock_lock(lock)
         let isGone = isLost
         os_unfair_lock_unlock(lock)
-        if isGone, !store.acceptsLoss { throw Trouble(.damaged, "A part of the painting could not be read back from the disk.") }
+        if isGone, store.lost > known { throw Trouble(.damaged, "A part of the painting could not be read back from the disk.") }
         return p
     }
     fileprivate func put(_ p: Place) {
@@ -212,7 +212,7 @@ public final class Store: @unchecked Sendable {
     public let budget: Int
     let stripes: UnsafeMutablePointer<os_unfair_lock>
 
-    private struct Counts { var next: UInt64 = 1, clock: UInt64 = 1, resident = 0, lost = 0, accepts = false, all: [UInt64: Weak] = [:], fresh: [UInt64: Weak] = [:] }
+    private struct Counts { var next: UInt64 = 1, clock: UInt64 = 1, resident = 0, lost = 0, all: [UInt64: Weak] = [:], fresh: [UInt64: Weak] = [:] }
     private struct Weak { weak var tile: Tile? }
     private let counts = OSAllocatedUnfairLock(initialState: Counts())
 
@@ -253,11 +253,10 @@ public final class Store: @unchecked Sendable {
     fileprivate func forget(_ id: UInt64) { counts.withLock { $0.all[id] = nil; $0.fresh[id] = nil } }
 
     public var resident: Int { counts.withLock { $0.resident } }
-    /// Parts that could not be read back. Above zero, nothing may be saved, unless the user accepts it.
+    /// Parts that could not be read back. More than the user knows of: nothing may be saved over a file.
     public var lost: Int { counts.withLock { $0.lost } }
-    /// The user knows about it and wants to keep the rest: while it is on, lost parts are written as clear.
-    public func acceptLoss(_ on: Bool = true) { counts.withLock { $0.accepts = on } }
-    var acceptsLoss: Bool { counts.withLock { $0.accepts } }
+    /// What was lost before the app was started again.
+    func remember(lost n: Int) { counts.withLock { $0.lost += n } }
     /// Bytes in memory that are not on the disk yet.
     public var unwritten: Int {
         let fresh = counts.withLock { Array($0.fresh.values) }

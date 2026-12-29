@@ -12,6 +12,8 @@ enum Form1 {
         var layers: [L], selection: List?, active: Int, isOnMask: Bool, film: [Blob]?, filmEvery: Int?
         /// Only in the working copy: the file it belongs to.
         var origin: Origin?
+        /// Also only there: how many parts were lost, even when they are painted over by now.
+        var lost: Int?
         struct Blob: Codable { var at: UInt64, length: Int }
         struct List: Codable { var at: UInt64, blank: Int }
         struct L: Codable {
@@ -29,6 +31,8 @@ public struct Origin: Codable, Equatable, Sendable {
     public var stamp: Stamp?
     /// Changed since it was saved.
     public var isChanged: Bool
+    /// So many lost parts are clear in the file already; the user wanted it so.
+    public var lost: Int?
     public init(path: String, stamp: Stamp?, isChanged: Bool) { self.path = path; self.stamp = stamp; self.isChanged = isChanged }
 }
 /// Tells whether a file is still the same one.
@@ -60,6 +64,12 @@ public struct Film: Sendable {
         while frames.count > Self.most || bytes > Self.room { frames = frames.enumerated().filter { $0.offset % 2 == 1 }.map(\.element); every = min(every * 2, 1 << 20) }
     }
     public var bytes: Int { frames.reduce(0) { $0 + $1.count } }
+}
+
+extension Picture {
+    var sheets: [Sheet] { all.flatMap { [$0.sheet] + ($0.mask.map { [$0] } ?? []) } + (selection.map { [$0] } ?? []) }
+    /// Where its dots are; nil when there are none.
+    var store: Store? { for s in sheets { for case let t? in s.tiles { return t.store } }; return nil }
 }
 
 /// Everything that is saved together.
@@ -166,14 +176,14 @@ public enum PaintingFile {
 
     /// Writes everything into a new file at `url`, which must not be there yet, and puts it on the disk for good.
     /// `inWorkFolder`: tiles are not written but named where they lie in the working folder.
-    static func write(_ w: Work, to url: URL, inWorkFolder: Bool, progress: ((Double) -> Void)? = nil) throws {
+    static func write(_ w: Work, to url: URL, inWorkFolder: Bool, losing known: Int = 0, lost: Int = 0, progress: ((Double) -> Void)? = nil) throws {
         let h = Darwin.open(url.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, inWorkFolder ? 0o600 : 0o644)
         if h < 0 { throw Trouble.disk("The file could not be written.") }
         defer { close(h) }
         let out = Out(h), p = w.picture
         try out.put(Form1.magic + Form1.bytes(Form1.version))
         var written: [ObjectIdentifier: Spot] = [:]
-        let sheets = p.all.flatMap { [$0.sheet] + ($0.mask.map { [$0] } ?? []) } + (p.selection.map { [$0] } ?? [])
+        let sheets = p.sheets
         let total = max(1, sheets.reduce(0) { $0 + $1.tiles.count })
         var done = 0
         func list(_ s: Sheet) throws -> Form1.Info.List? {
@@ -191,7 +201,7 @@ public enum PaintingFile {
                     continue
                 }
                 var packs = [Result<Packed, any Error>?](repeating: nil, count: part.count)
-                packs.withUnsafeMutableBufferPointer { b in let o = Free(b.baseAddress!); parallel(part.count) { i in o.p[i] = Result { try part[i].packed() } } }
+                packs.withUnsafeMutableBufferPointer { b in let o = Free(b.baseAddress!); parallel(part.count) { i in o.p[i] = Result { try part[i].packed(losing: known) } } }
                 for (t, r) in zip(part, packs) where written[ObjectIdentifier(t)] == nil {
                     let k = try r!.get(), at = try out.record(Form1.Kind.tile, k.packing, k.data, k.crc)
                     written[ObjectIdentifier(t)] = Spot(length: UInt32(k.data.count), at: at)
@@ -210,7 +220,7 @@ public enum PaintingFile {
         let layers = try p.layers.map(layer), sel = try p.selection.flatMap { try list($0) }
         let film = try w.film.frames.map { Form1.Info.Blob(at: try out.record(Form1.Kind.blob, 0, Array($0)), length: $0.count) }
         let info = Form1.Info(width: p.width, height: p.height, space: p.space.rawValue, dpi: p.dpi, paper: p.paper.checked, guide: p.guide.checked, layers: layers, selection: sel, active: p.active, isOnMask: p.isOnMask,
-                              film: film.isEmpty ? nil : film, filmEvery: w.film.every, origin: inWorkFolder ? w.origin : nil)
+                              film: film.isEmpty ? nil : film, filmEvery: w.film.every, origin: inWorkFolder ? w.origin : nil, lost: inWorkFolder && lost > 0 ? lost : nil)
         let e = JSONEncoder()
         e.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         let d = [UInt8](try e.encode(info))
@@ -250,7 +260,8 @@ public enum PaintingFile {
     }
 
     /// Saves over `url` in one step. `expected` is how the file looked when it was last read or written; nil: there should be none, or the user said yes to replacing it.
-    @discardableResult public static func save(_ w: Work, to url: URL, expected: Stamp?, replacing: Bool = false, progress: ((Double) -> Void)? = nil) throws -> Stamp {
+    /// `losing`: so many lost parts the user knows of; with one more, nothing is written.
+    @discardableResult public static func save(_ w: Work, to url: URL, expected: Stamp?, replacing: Bool = false, losing known: Int = 0, progress: ((Double) -> Void)? = nil) throws -> Stamp {
         func mayReplace() throws {
             guard !replacing else { return }
             let now = Stamp(url)
@@ -262,9 +273,9 @@ public enum PaintingFile {
         let new = real.deletingLastPathComponent().appendingPathComponent(".\(real.lastPathComponent.prefix(60)).novrin-paint-\(UUID().uuidString.prefix(8))")
         var isDone = false
         defer { if !isDone { unlink(new.path) } }
-        try write(w, to: new, inWorkFolder: false) { progress?($0 * 0.8) }
+        try write(w, to: new, inWorkFolder: false, losing: known) { progress?($0 * 0.8) }
         try check(new, against: w.picture)
-        if let s = w.picture.all.lazy.compactMap({ $0.sheet.tiles.lazy.compactMap { $0 }.first }).first?.store, s.lost > 0, !s.acceptsLoss { throw Trouble(.damaged, "A part of the painting could not be read back from the disk. The file was not touched.") }
+        if let s = w.picture.store, s.lost > known { throw Trouble(.damaged, "A part of the painting could not be read back from the disk. The file was not touched.") }
         try mayReplace()
         // Rights and marks of the old file go with the new one
         var old = stat()
@@ -280,6 +291,15 @@ public enum PaintingFile {
         progress?(1)
         guard let s = Stamp(url) else { throw Trouble(.gone, "The file is not where it was. Save the painting under a name again.") }
         return s
+    }
+
+    /// Reads everything once, so that it is known how much is lost.
+    public static func lost(_ p: Picture) -> Int {
+        var seen = Set<ObjectIdentifier>(), all: [Tile] = []
+        for s in p.sheets { for case let t? in s.tiles where seen.insert(ObjectIdentifier(t)).inserted { all.append(t) } }
+        let list = all
+        parallel(list.count) { _ = try? list[$0].packed() }
+        return p.store?.lost ?? 0
     }
 
     // MARK: Reading
