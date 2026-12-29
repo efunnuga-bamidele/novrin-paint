@@ -57,11 +57,12 @@ import PaintCore
         /// Where a dot of the canvas is on the screen now.
         func spot(_ p: V) -> NSPoint { w.window.convertPoint(toScreen: c.convert(c.camera.toView(p).cg, to: nil)) }
         /// As a tablet sends it. `p` in dots of the canvas; without pressure it is a mouse.
-        func event(_ k: CGEventType, _ p: V, _ pressure: Double? = nil, tilt: V = V(0, 0), turn: Double = 0, _ flags: CGEventFlags = [], clicks: Int = 1, on place: NSPoint? = nil) {
+        func event(_ k: CGEventType, _ p: V, _ pressure: Double? = nil, tilt: V = V(0, 0), turn: Double = 0, _ flags: CGEventFlags = [], clicks: Int = 1, on place: NSPoint? = nil, clock: Bool = true) {
             let s = place ?? spot(p), high = NSScreen.screens.first?.frame.maxY ?? 0
             let e = CGEvent(mouseEventSource: nil, mouseType: k, mouseCursorPosition: CGPoint(x: s.x, y: high - s.y), mouseButton: .left)!
             e.setIntegerValueField(.mouseEventClickState, value: Int64(clicks))
             e.flags = flags
+            e.timestamp = clock ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0
             if let pressure {
                 e.setIntegerValueField(.mouseEventSubtype, value: Int64(CGEventMouseSubtype.tabletPoint.rawValue))
                 e.setDoubleValueField(.mouseEventPressure, value: pressure); e.setDoubleValueField(.tabletEventPointPressure, value: pressure)
@@ -263,6 +264,14 @@ import PaintCore
             let line = [200, 400, 600, 800, 1000].allSatisfy { isBlack(Double($0), 450) } && isWhite(850, 400) && isWhite(850, 500)
             say("and the line under the hand is still straight", line); say("the whole painting is seen again", abs(c.camera.zoom - c.camera.fitting(1200, 900).zoom) < 1e-9)
             await h.pen([V(100, 700), V(300, 700)]); await expect("the line goes when the disk is well", within: 20) { d.keeper.problem == nil }
+            // A driver that sends no times
+            await fresh(); do {
+                var part: PaintCore.Picture?; let kept = d.painter.onHalf, pause = d.painter.pause; d.painter.onHalf = { part = $0 }; d.painter.pause = .zero
+                var b = d.brush; b.steady = 0.8; d.brush = b
+                h.event(.leftMouseDown, V(100, 300), 0.8, clock: false); for x in 1...40 { h.event(.leftMouseDragged, V(100 + Double(x) * 20, 300), 0.8, clock: false); await rest(0.01) }
+                say("a pen without a clock paints while it moves", part?.colour(at: 300, 300).map { $0.r < 0.3 } ?? false)
+                h.event(.leftMouseUp, V(900, 300), 0, clock: false); await h.done(); d.painter.onHalf = kept; d.painter.pause = pause
+            }
             // Guides
             await fresh()
             d.guide { $0.kind = .line; $0.points = [.init(0, 0.5), .init(1, 0.5)] }

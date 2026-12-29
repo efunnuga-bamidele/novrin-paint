@@ -222,7 +222,7 @@ final class MixView: NSView {
     override func resetCursorRects() { addCursorRect(bounds, cursor: .crosshair) }
     func clean() { picture = .new(436, 240, paper: picture.paper); image = nil; needsDisplay = true }
     private func at(_ e: NSEvent) -> V { let p = convert(e.locationInWindow, from: nil); return V(p.x * 436 / max(bounds.width, 1), p.y * 240 / max(bounds.height, 1)) }
-    private func touch(_ e: NSEvent) -> Touch { Touch(at(e), time: e.timestamp, pressure: e.subtype == .tabletPoint ? Double(e.pressure) : 0.8, isPen: true, zoom: 0.5) }
+    private func touch(_ e: NSEvent) -> Touch { Touch(at(e), time: CanvasView.time(e), pressure: e.subtype == .tabletPoint ? Double(e.pressure) : 0.8, isPen: true, zoom: 0.5) }
     private func pick(_ e: NSEvent) { let p = at(e); if let c = picture.colour(at: Int(p.x), Int(p.y)) { desk.drawer.content.colour = c } }
     private func show() { if let s = stroke { picture.set(target: s.laid(isFinal: false)) }; image = nil; needsDisplay = true }
     override func mouseDown(with e: NSEvent) {

@@ -131,7 +131,7 @@ final class CanvasView: NSView {
         var q = at(e)
         let camera = held?.camera ?? camera
         if let held { let c = convert(CGPoint.zero, to: nil); q = q + V(c.x - held.corner.x, held.corner.y - c.y) }
-        var t = Touch(camera.toCanvas(q), time: e.timestamp, zoom: camera.zoom)
+        var t = Touch(camera.toCanvas(q), time: Self.time(e), zoom: camera.zoom)
         if e.subtype == .tabletPoint {
             t.isPen = true
             t.pressure = pow(min(max(Double(e.pressure), 0), 1), desk.drawer.content.pen)
@@ -162,7 +162,7 @@ final class CanvasView: NSView {
                 t.time += 0.001
                 desk.painter.move(t)
             } else { desk.down(t, erases: isRubberEnd) }
-            touch = t; came = e.timestamp
+            touch = t; came = Self.time(e)
             startStill()
         case .hand: drag = .pan(q); NSCursor.closedHand.push()
         case .pick: drag = .pick; desk.pick(p, other: e.modifierFlags.contains(.shift))
@@ -324,6 +324,9 @@ final class CanvasView: NSView {
     private func files(_ i: any NSDraggingInfo) -> [URL] { (i.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? [] }
     override func draggingEntered(_ i: any NSDraggingInfo) -> NSDragOperation { files(i).isEmpty ? [] : .copy }
     override func performDragOperation(_ i: any NSDraggingInfo) -> Bool { let f = files(i); if f.isEmpty { return false }; desk.dropped(f); return true }
+
+    /// Some drivers send events without a time, or with one from elsewhere. The steadying would then never move on, and the line would only come when the pen is lifted.
+    static func time(_ e: NSEvent) -> Double { let now = ProcessInfo.processInfo.systemUptime; return abs(now - e.timestamp) < 5 ? e.timestamp : now }
 
     // MARK: Handles
 
