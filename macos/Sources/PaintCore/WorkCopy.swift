@@ -110,3 +110,13 @@ public final class WorkCopy: @unchecked Sendable {
     /// Bytes that are free on the disk of the working copy, nil when unknown.
     public var free: Int? { (try? folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage.map { Int(clamping: $0) } }
 }
+public extension WorkCopy {
+    /// What a list of left paintings shows, without opening them.
+    struct About: Sendable { public let origin: Origin?, width, height: Int, date: Date, bytes: Int }
+    static func about(_ f: URL) -> About? {
+        let u = f.appendingPathComponent("state")
+        guard let s = try? In(u), let i = try? s.info() else { return nil }
+        let bytes = ((try? FileManager.default.contentsOfDirectory(at: f, includingPropertiesForKeys: [.fileSizeKey])) ?? []).reduce(0) { $0 + ((try? $1.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0) }
+        return About(origin: i.origin, width: i.width, height: i.height, date: Date(timeIntervalSince1970: Double(s.stamp.seconds)), bytes: bytes)
+    }
+}

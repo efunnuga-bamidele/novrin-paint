@@ -49,9 +49,9 @@ public final class Stroke {
     }
 
     /// Paints what new moments of the hand add. Returns the tiles that look different now.
-    public func add(_ t: [Touch]) -> [Int] { t.forEach { hand.add($0) }; return paint(hand.take()) }
+    @discardableResult public func add(_ t: [Touch]) -> [Int] { t.forEach { hand.add($0) }; return paint(hand.take()) }
     /// The end of the stroke: the last bit is painted, and the tiles are ready.
-    public func finish() -> [Int] {
+    @discardableResult public func finish() -> [Int] {
         hand.finish()
         let d = paint(hand.take())
         return d

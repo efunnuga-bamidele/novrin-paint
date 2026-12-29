@@ -29,6 +29,7 @@ public struct Box: Equatable, Hashable, Sendable {
     public var isEmpty: Bool { x1 <= x0 || y1 <= y0 }
     public var width: Int { max(0, x1 - x0) }
     public var height: Int { max(0, y1 - y0) }
+    public func contains(_ x: Int, _ y: Int) -> Bool { x >= x0 && x < x1 && y >= y0 && y < y1 }
     public func cut(_ o: Box) -> Box { Box(max(x0, o.x0), max(y0, o.y0), min(x1, o.x1), min(y1, o.y1)) }
     public func with(_ o: Box) -> Box { isEmpty ? o : o.isEmpty ? self : Box(min(x0, o.x0), min(y0, o.y0), max(x1, o.x1), max(y1, o.y1)) }
     public func grown(_ n: Int) -> Box { Box(x0 - n, y0 - n, x1 + n, y1 + n) }

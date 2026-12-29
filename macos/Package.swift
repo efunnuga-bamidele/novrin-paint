@@ -10,7 +10,7 @@ let package = Package(
         .target(name: "PaintCore", swiftSettings: [.unsafeFlags(["-O"], .when(configuration: .debug))]),
         .executableTarget(name: "NovrinPaint", dependencies: [
             "PaintCore", .product(name: "NovrinKit", package: "novrin-kit"), .product(name: "NovrinUI", package: "novrin-kit"),
-        ]),
+        ], swiftSettings: [.unsafeFlags(["-O"], .when(configuration: .debug))]),
         .testTarget(name: "PaintCoreTests", dependencies: ["PaintCore"]),
         .testTarget(name: "NovrinPaintTests", dependencies: ["NovrinPaint"]),
     ],
