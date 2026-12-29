@@ -72,7 +72,8 @@ final class Screen: @unchecked Sendable {
         let w = t.width, h = t.height
         var dots = [UInt32](repeating: 0, count: w * h)
         t.getBytes(&dots, bytesPerRow: w * 4, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
-        for i in dots.indices { let v = dots[i]; dots[i] = ((v & 1023) * 255 + 511) / 1023 | ((v >> 10 & 1023) * 255 + 511) / 1023 << 8 | ((v >> 20 & 1023) * 255 + 511) / 1023 << 16 | 255 << 24 }
+        func eight(_ v: UInt32) -> UInt32 { ((v & 1023) * 255 + 511) / 1023 }
+        for i in dots.indices { let v = dots[i]; dots[i] = eight(v) | (eight(v >> 10) << 8) | (eight(v >> 20) << 16) | (255 << 24) }
         guard let from = CGDataProvider(data: dots.withUnsafeBytes { Data($0) } as CFData) else { return nil }
         return CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4, space: p.space.cg, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue), provider: from, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
     }

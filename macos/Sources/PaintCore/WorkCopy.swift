@@ -111,6 +111,12 @@ public final class WorkCopy: @unchecked Sendable {
     public var free: Int? { (try? folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage.map { Int(clamping: $0) } }
 }
 public extension WorkCopy {
+    /// Deletes one that nobody has open. False when another copy of the app has it.
+    static func delete(left f: URL) -> Bool {
+        guard let l = take(f) else { return !FileManager.default.fileExists(atPath: f.path) }
+        defer { close(l) }
+        return (try? FileManager.default.removeItem(at: f)) != nil
+    }
     /// What a list of left paintings shows, without opening them.
     struct About: Sendable { public let origin: Origin?, width, height: Int, date: Date, bytes: Int }
     static func about(_ f: URL) -> About? {

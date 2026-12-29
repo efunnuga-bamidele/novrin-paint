@@ -59,7 +59,7 @@ import PaintCore
         timer?.cancel(); timer = nil
         let r = queue.sync { Result { try copy.save(w) } }
         next = nil; first = nil; isDirty = false
-        if case .failure(let e) = r { problem = (e as? Trouble)?.text ?? e.localizedDescription; next = w; isDirty = true; return false }
+        if case .failure(let e) = r { problem = (e as? Trouble)?.text ?? e.localizedDescription; next = w; first = .now; isDirty = true; plan(retry); return false }
         problem = nil
         return true
     }

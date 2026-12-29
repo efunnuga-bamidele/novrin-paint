@@ -90,6 +90,9 @@ import PaintCore
 }
 
 IconExport.runIfAsked(emblem: .paint, palette: .plum)
+// Each part of the working copy is an open file, and macOS gives an app only 256
+var files = rlimit()
+if getrlimit(RLIMIT_NOFILE, &files) == 0 { files.rlim_cur = min(files.rlim_max, 10_240); setrlimit(RLIMIT_NOFILE, &files) }
 let delegate = AppDelegate()
 NSApplication.shared.delegate = delegate
 NSApp.setActivationPolicy(.regular)

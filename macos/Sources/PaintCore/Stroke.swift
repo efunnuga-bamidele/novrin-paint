@@ -386,13 +386,13 @@ public final class Stroke {
     private struct Patch { var n: Int, dots: [F] }
     private func smudge(_ steps: [Step]) {
         for s in steps { for c in copies.indices {
-            let t = placed(s, c), r = brush.size / 2, n = Int(r.rounded(.up)) * 2 + 1
+            let t = placed(s, c), r = min(brush.size, 4096 / Double(copies.count).squareRoot()) / 2, n = Int(r.rounded(.up)) * 2 + 1
             let x0 = Int(t.p.x.rounded(.down)) - n / 2, y0 = Int(t.p.y.rounded(.down)) - n / 2, box = Box(x0, y0, x0 + n, y0 + n)
             let ids = grid.tiles(in: box)
             for i in ids where results[i] == nil { results[i] = sheet.copy(i, store) }
             if patches[c] == nil { patches[c] = Patch(n: n, dots: Array(repeating: F(repeating: -1), count: n * n)) }
             dirty.formUnion(ids)
-            let tiles = results, g = grid, own = t.r, power = Float(brush.strength * t.flow), hard = Float(brush.hardness), keeps = keepsClear, sel = selection
+            let tiles = results, g = grid, own = min(t.r, r), power = Float(brush.strength * t.flow), hard = Float(brush.hardness), keeps = keepsClear, sel = selection
             patches[c]!.dots.withUnsafeMutableBufferPointer { b in
                 let carried = Free(b.baseAddress!)
                 func rows(_ i: Int) {

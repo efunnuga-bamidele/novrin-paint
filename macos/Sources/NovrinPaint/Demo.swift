@@ -127,6 +127,13 @@ import PaintCore
         let d = w.desk, c = w.canvas
         func layer(_ n: String) { if let l = d.picture.all.first(where: { $0.name == n }) { d.set { $0.choose(l.id) } } }
         switch s {
+        case "mix":
+            guard let m = MixView.shared else { break }
+            for (n, t) in [0xF7D417, 0x1E6FBF, 0xC4203A, 0xFFFFFF].enumerated() {
+                func e(_ k: NSEvent.EventType, _ i: Int) -> NSEvent { let x = 14 + Double(i) * (m.bounds.width - 28) / 40, y = m.bounds.height * (0.2 + 0.2 * Double(n)) + 14 * sin(Double(i) / 4 + Double(n)); return NSEvent.mouseEvent(with: k, location: m.convert(CGPoint(x: x, y: y), to: nil), modifierFlags: [], timestamp: Double(i) / 60, windowNumber: w.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)! }
+                d.drawer.content.colour = Tint(hex: UInt32(t))
+                m.mouseDown(with: e(.leftMouseDown, 0)); for i in 1...40 { m.mouseDragged(with: e(.leftMouseDragged, i)) }; m.mouseUp(with: e(.leftMouseUp, 40))
+            }
         case "near": c.look({ var k = c.camera; k.middle = V(520, 900); k.zoom = 1.4; return k }())
         case "dots": c.look({ var k = c.camera; k.middle = V(1260, 620); k.zoom = 18; return k }())
         case "turned": c.turn(to: 0.3); c.mirror()

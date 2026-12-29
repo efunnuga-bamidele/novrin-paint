@@ -91,6 +91,8 @@ end: place of INFO (8) · its whole length (4) · CRC-32 of these 12 bytes (4) �
 
 The `state` of the working copy has the same form; its lists point into the tile files (file number above 0). A higher version is refused. Numbers out of range are brought into it; numbers that are none become 0; every step the app allows gives a file that it can read.
 
+**When parts of the disk cannot be read.** A lost part is counted, and from then on nothing is saved over a file. “Save the Rest…” asks for a place first and is a yes for that one file and for what is known to be lost now. A painting that comes back from the working copy with missing parts is a new painting: it no longer knows its file, so it cannot replace the complete one. While the dots are still in memory, a bad place on the disk is no loss: they are written again somewhere else. Saves run one after the other. A kept painting that another copy of the app has open is not deleted.
+
 **Limits**: canvas 8 to 8,000 dots on a side. Up to 200 layers, and for large canvases fewer: 160,000 tiles if all were full (40 layers at 8,000 × 8,000; a mask counts as a quarter). Groups up to 8 deep. File up to 40 GB, INFO up to 16 MB. Names up to 200 letters. These hold in the app and when reading.
 
 ## Export and import
@@ -102,7 +104,7 @@ The `state` of the working copy has the same form; its lists point into the tile
 
 ## Playback
 
-After each step the finished picture is kept small (at most 960 dots, JPEG; taken from what the screen shows, so it costs next to nothing), up to 240 pictures. When there are more, every second one is dropped and from then on only every second step is kept. So it stays under about 25 MB, however long the work takes. It can be played in the app, and exported as a film (H.264).
+After each step the finished picture is kept small (at most 960 dots, JPEG; taken from what the screen shows, so it costs next to nothing), up to 240 pictures and 25 MB together. When there are more, every second one is dropped and from then on only every second step is kept. So it stays under about 25 MB, however long the work takes. It can be played in the app, and exported as a film (H.264).
 
 ## Window
 

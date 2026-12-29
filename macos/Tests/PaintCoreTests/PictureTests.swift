@@ -32,6 +32,12 @@ func rich(_ s: Store, _ w: Int = 700, _ h: Int = 500, seed: Double = 0) throws -
 
 @Suite struct Layers {
     let s = Store(folder: nil)
+    @Test func mergingNeverHidesPaint() throws {
+        var p = Picture.new(100, 100); p.choose(.box(V(0, 0), V(50, 100)), .new, s); try p.fill(.black, s); p.chooseNothing()
+        try p.addLayer("Clipped"); let c = p.active; p.change(c) { $0.isClipped = true }
+        try p.addLayer("Free"); try p.fill(Tint(1, 0, 0), s)
+        #expect(throws: Trouble.self) { try p.merge(p.active, s) }; #expect(p.all.count == 3 && p.colour(at: 80, 50) == Tint(1, 0, 0))
+    }
     @Test func treeWork() throws {
         var p = Picture.new(300, 200)
         try p.addLayer("A"); let a = p.active

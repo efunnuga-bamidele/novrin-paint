@@ -6,7 +6,12 @@ import SwiftUI
 struct ColourPanel: View {
     let desk: Desk
     enum Way: Hashable { case wheel, numbers, mix }
-    @State private var way = Way.wheel
+    @State private var way = first
+    #if DEBUG
+    private static let first: Way = switch ProcessInfo.processInfo.environment["NOVRIN_SCENE"] { case "mix": .mix; case "sliders": .numbers; default: .wheel }
+    #else
+    private static let first = Way.wheel
+    #endif
     var body: some View {
         let d = desk.drawer
         VStack(alignment: .leading, spacing: 8) {

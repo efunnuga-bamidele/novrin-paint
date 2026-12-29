@@ -62,11 +62,14 @@ enum PSD {
         } }
         return out
     }
+    /// For the layers; the finished picture needs up to 256 MB more.
+    private static let psdRoom = 1_850_000_000
     private struct Record { var layer: Layer?, box = Box.none, channels: [(id: Int16, data: [UInt8])] = [], maskBox = Box.none, section: UInt32 = 0, name = "", blend = Blend.normal, colour: Tint? }
 
     static func data(_ p: Picture, hasPaper: Bool, isGoing: @escaping @Sendable () -> Bool = { true }) throws -> Data {
         let stopped = Trouble(.stopped, "Stopped."), empty = [(id: Int16(-1), data: [UInt8]([0, 0])), (0, [0, 0]), (1, [0, 0]), (2, [0, 0])]
-        var records: [Record] = []
+        var records: [Record] = [], size = 0
+        let tooLarge = Trouble(.tooLarge, "A PSD file can have 2 GB at most. Merge some layers or make the painting smaller.")
         if hasPaper, let c = p.paper.colour {
             // The paper as the lowest layer
             var r = Record(name: "Paper", colour: c)
@@ -95,6 +98,8 @@ enum PSD {
                 m.copy(p.grid.box, into: all)
                 r.channels.append((-2, channel((0..<n).map { UInt8((Float(all[$0]) * 255).rounded()) }, p.width, p.height)))
             }
+            size += r.channels.reduce(0) { $0 + $1.data.count }
+            guard size < Self.psdRoom else { throw tooLarge }
             records.append(r)
         }
         // Here the layers are blended with each other and then laid on the paper. Where that makes a difference, a group keeps them apart from it
@@ -151,7 +156,7 @@ enum PSD {
             m.put(UInt32(0))
         }
         guard isGoing() else { throw stopped }
-        guard f.d.count < 1_900_000_000 else { throw Trouble(.tooLarge, "A PSD file can have 2 GB at most. Merge some layers or make the painting smaller.") }
+        guard f.d.count < Self.psdRoom else { throw tooLarge }
         // The finished picture, row by row
         var plain = p
         plain.paper.relief = 0

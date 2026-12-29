@@ -149,6 +149,8 @@ public extension Picture {
         guard !below.isGroup else { throw Trouble(.refused, "Below it is a group. Merge the group first.") }
         try free(below.id)
         guard l.isVisible, below.isVisible else { throw Trouble(.refused, "Both layers must be visible.") }
+        // What the upper one has beside the base would disappear
+        guard !below.isClipped || l.isClipped else { throw Trouble(.refused, "The layer below shows only where another one has paint. Merge that one first.") }
         var base = below, top = l
         base.blend = .normal; base.isClipped = false
         // Clipped to something further down: both keep to it

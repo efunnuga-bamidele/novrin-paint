@@ -4,7 +4,7 @@ import NovrinKit
 import PaintCore
 
 /// `NOVRIN_SELFTEST=<empty folder>` drives the app with invented paintings through its own pen, mouse, keys, menus and buttons.
-/// Nothing is shown and the user's files are not touched. Exit code 0 when everything was right. `NOVRIN_PART` 1 to 4 runs one part.
+/// Nothing is shown and the user's files are not touched. Exit code 0 when everything was right. `NOVRIN_PART` 1 to 5 runs one part.
 /// With `NOVRIN_MEASURE` it measures the speed instead.
 @MainActor enum SelfTest {
     private static var bad = 0, checks = 0
@@ -192,6 +192,7 @@ import PaintCore
         if runs(2) { await layers() }
         if runs(3) { await files1() }
         if runs(4) { await safety() }
+        if runs(5) { await narrow() }
         say("nothing is asked for that was not wanted", answers.isEmpty && files.isEmpty)
         c.pasteboard.releaseGlobally()
 
@@ -389,6 +390,11 @@ import PaintCore
             // Playback
             await fresh(); for i in 0..<4 { await h.pen([V(100, 100 + Double(i) * 150), V(1100, 100 + Double(i) * 150)]); await rest(0.1) }
             await expect("the steps are kept for playback") { d.film.frames.count == 4 }
+            d.drawer.content.colour = Tint(hex: 0x2AA6C8); var wide = d.brush; wide.size = 200; d.brush = wide; await h.pen([V(100, 450), V(1100, 450)]) { _ in 1 }
+            await expect("one more step") { d.film.frames.count == 5 }
+            var got = [UInt8](repeating: 0, count: 4)
+            if let i = d.film.images().last, let to = CGContext(data: &got, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) { to.draw(i, in: CGRect(x: -i.width / 2, y: -i.height / 2, width: i.width, height: i.height)) }
+            say("the playback has the right colours (\(got))", abs(Int(got[0]) - 0x2A) < 8 && abs(Int(got[1]) - 0xA6) < 8 && abs(Int(got[2]) - 0xC8) < 8 && h.colour(600, 450).hex == "2AA6C8")
             let film = folder.appendingPathComponent("Film.mp4"); files = [film]; w.film(d.film); await expect("a film file", within: 20) { d.said.contains("Film.mp4”.") && FileManager.default.fileExists(atPath: film.path) }
         }
         func safety() async {
@@ -426,6 +432,52 @@ import PaintCore
                 say("after a crash \(what) the painting is there", c.terminationReason == .uncaughtSignal && r.desk.page == .paint && at(300, 90...110) && (what == "after a stroke" || at(400, 330...470)))
                 r.desk.leave(); r.window.close(); await rest(0.1)
             }
+        }
+        /// Things that happen at the same time, and parts of the disk that cannot be read.
+        func narrow() async {
+            // A change that arrives while a piece is being lifted
+            await fresh(); await h.pen([V(300, 300), V(600, 300)])
+            func pull(_ y: Double) async { await h.mouse([d.form!.middle, d.form!.middle + V(0, y)]); await h.key(36, "\r") }
+            d.tool = .move; d.change("Opacity") { $0.change($0.active) { $0.opacity = 0.5 } }; await h.done(); await rest(0.1); await h.done()
+            say("the piece is there after the change", d.form != nil && d.picture.layers[0].opacity == 0.5)
+            await pull(100); say("moving keeps a change that came while it was lifted", d.picture.layers[0].opacity == 0.5 && h.colour(450, 400).r < 0.6 && isWhite(450, 300))
+            d.tool = .move; d.undo(); await h.done(); await rest(0.1); await h.done(); say("undo while a piece is lifted", h.colour(450, 300).r < 0.6)
+            await pull(200); say("and it moves from there", h.colour(450, 500).r < 0.6 && isWhite(450, 300) && isWhite(450, 400))
+            let pics = (1...3).map { folder.appendingPathComponent("Drop \($0).png") }
+            for (n, u) in pics.enumerated() { var p = PaintCore.Picture.new(100, 100); try! p.fill(Tint(hue: Double(n) / 3, 1, 1), Store(folder: nil)); try! Export().write(p, to: u) }
+            await fresh(); d.dropped(pics); await h.done(); await rest(0.1); await h.done(); say("three dropped pictures are three layers", d.picture.all.count == 4 && d.form != nil)
+            await pull(150); say("and stay so when one is moved", d.picture.all.count == 4 && d.picture.layers.dropFirst().allSatisfy { !$0.sheet.isEmpty })
+            // Two saves at once, and a change in between
+            let u = folder.appendingPathComponent("Twice.npaint"); files = [u]; asked = []; _ = await d.save()
+            await h.tool(.brush); await h.pen([V(100, 700), V(900, 700)])
+            async let one = d.save(); async let two = d.save(); _ = await (one, two)
+            say("saving twice at once is not taken for somebody else", asked.isEmpty && d.origin?.isChanged == false)
+            await h.pen([V(100, 750), V(900, 750)])
+            let task = Task { await d.save() }; while !d.isSaving { await Task.yield() }; d.guide { $0.mirror = .across }; _ = await task.value
+            say("a guide that is moved while saving is not taken as saved", d.origin?.isChanged == true); d.guide { $0 = PaintCore.Guide() }
+            // Kept changes are asked about, also when another file was open in between
+            let v = folder.appendingPathComponent("Other.npaint"); try! FileManager.default.copyItem(at: u, to: v)
+            await h.pen([V(100, 100), V(900, 100)]); await d.open(v); await rest(0.3); asked = []; answers = [.alertThirdButtonReturn]; await d.open(u)
+            say("kept changes are asked about after another file", asked.count == 1 && d.origin?.path == v.path); answers = []
+            // A part of the disk that cannot be read any more
+            func junk(_ f: URL) { for n in try! FileManager.default.contentsOfDirectory(atPath: f.path) where n.hasPrefix("tiles-") { let x = Darwin.open(f.appendingPathComponent(n).path, O_WRONLY); let size = lseek(x, 0, SEEK_END); var b = [UInt8](repeating: 7, count: 64); for at in stride(from: 100, to: size, by: 300) { pwrite(x, &b, 64, at) }; close(x) } }
+            let good = try! Data(contentsOf: v)
+            await h.pen([V(100, 200), V(900, 200)]); await expect("the copy is written") { !d.keeper.isDirty }
+            d.copy!.store.tick(); d.copy!.store.trim(to: 0); junk(d.copy!.folder); d.painter.show(d.picture, nil, choice: true); d.painter.queue.sync {}
+            say("the loss is known", d.copy!.store.lost > 0)
+            asked = []; answers = [.alertFirstButtonReturn]; files = []; _ = await d.save(); say("saving over the file is refused", asked.count == 1 && (try! Data(contentsOf: v)) == good)
+            asked = []; answers = [.alertSecondButtonReturn]; _ = await d.save(); say("also after “Save the Rest…” was given up", asked.count == 1 && answers.isEmpty && (try! Data(contentsOf: v)) == good)
+            let w2 = folder.appendingPathComponent("Rest.npaint"); answers = [.alertFirstButtonReturn]; files = [w2]; _ = await d.save(); say("the rest can be saved under another name", FileManager.default.fileExists(atPath: w2.path) && d.origin?.path == w2.path && (try! Data(contentsOf: v)) == good)
+            asked = []; answers = []; await h.pen([V(100, 250), V(900, 250)]); _ = await d.save(); say("and saved again there without asking", asked.isEmpty && d.origin?.isChanged == false)
+            // The same after a start
+            await d.open(v); await h.pen([V(100, 200), V(900, 200)]); await expect("the copy of it is written") { !d.keeper.isDirty }
+            let name = d.copy!.folder; await d.calm(); d.leave(); await rest(0.4); junk(name); d.findLefts(); await rest(0.3); asked = []
+            await d.reopen(d.lefts.first { $0.folder.lastPathComponent == name.lastPathComponent }!)
+            say("a painting with missing parts is a new one, without its file", asked.count == 1 && d.page == .paint && d.origin == nil)
+            _ = await d.save(); say("so its file stays complete", (try! Data(contentsOf: v)) == good)
+            // Quitting was refused, then the disk is well again
+            await fresh(); await h.pen([V(100, 300), V(500, 300)]); d.keeper.retry = 0.5; chmod(d.copy!.folder.path, 0o500); answers = [.alertFirstButtonReturn]
+            say("not quit", !d.quit()); chmod(d.copy!.folder.path, 0o700); await expect("the copy is written by itself after that") { d.keeper.problem == nil && !d.keeper.isDirty }
         }
         func prepareStart(_ x: PaintWindow) async { x.window.setFrameAutosaveName(""); x.window.alphaValue = 0; x.canvas.isShown = false; await x.desk.start(); await rest(0.1) }
     }

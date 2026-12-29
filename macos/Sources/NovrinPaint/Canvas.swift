@@ -331,8 +331,10 @@ final class CanvasView: NSView {
     private static let reach = 11.0
     func turnHandle(_ f: Form) -> V { let a = camera.toView(f.at(0.5, 0)), m = camera.toView(f.middle), d = a - m; return a + (d.length < 1 ? V(0, -1) : d / d.length) * 26 }
     private func part(_ q: V, _ f: Form, free: Bool) -> Part {
-        func near(_ p: V) -> Bool { (camera.toView(p) - q).length <= Self.reach }
-        if let n = f.net { if let i = n.indices.min(by: { (camera.toView(n[$0]) - q).length < (camera.toView(n[$1]) - q).length }), near(n[i]) { return .net(i) }; return .inside }
+        let fromMiddle = (camera.toView(f.middle) - q).length
+        // A small or thin piece can still be moved at its middle
+        func near(_ p: V) -> Bool { let l = (camera.toView(p) - q).length; return l <= Self.reach && l < fromMiddle }
+        if let n = f.net { if let i = n.indices.min(by: { (camera.toView(n[$0]) - q).length < (camera.toView(n[$1]) - q).length }), (camera.toView(n[i]) - q).length <= Self.reach { return .net(i) }; return .inside }
         if let i = (0..<4).first(where: { near(f.corners[$0]) }) { return free ? .net(-1 - i) : .corner(i) }
         if (turnHandle(f) - q).length <= Self.reach { return .turn }
         if let i = (0..<4).first(where: { near((f.corners[$0] + f.corners[($0 + 1) % 4]) / 2) }) { return .edge(i) }

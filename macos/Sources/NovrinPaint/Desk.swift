@@ -39,6 +39,7 @@ enum Tool: String, CaseIterable {
     var gradientToClear = false
     /// The piece that is being moved.
     private(set) var lifted: Lifted?
+    @ObservationIgnored private var liftedFrom = 0
     var form: Form?
     var keepsShape = true
     var crop: Box?
@@ -113,7 +114,17 @@ enum Tool: String, CaseIterable {
     /// Runs now, or after the heavy work that is going on.
     func run(_ f: @escaping () -> Void) { if isWorking { waiting.append(f) } else { f() } }
     var isIdle: Bool { !isWorking && waiting.isEmpty && !painter.isPainting }
-    private func ended(lifts: Bool = true) { isWorking = false; busy = nil; progress = nil; while !isWorking, !waiting.isEmpty { waiting.removeFirst()() }; painter.pump(); if lifts { liftAgain() } }
+    private func ended(lifts: Bool = true) {
+        isWorking = false; busy = nil; progress = nil
+        var again = lifts
+        while !isWorking, !waiting.isEmpty {
+            // Asked for while a piece was being lifted: the piece belongs to the picture before that
+            if lifted != nil { lifted = nil; form = nil; wantsLaying = false; again = true; painter.show(editor.picture, nil, choice: true); canvas()?.overlay.needsDisplay = true }
+            waiting.removeFirst()()
+        }
+        painter.pump()
+        if again { liftAgain() }
+    }
     /// Waits until nothing is being worked out or saved any more.
     func calm() async { leaveMoving(); while isWorking || !waiting.isEmpty || isSaving { try? await Task.sleep(for: .milliseconds(10)) } }
 
@@ -189,8 +200,11 @@ enum Tool: String, CaseIterable {
         if old.grid != new.grid { canvas()?.sizeChanged() }
         canvas()?.overlay.needsDisplay = true
     }
+    /// Goes up with everything that belongs into the file.
+    @ObservationIgnored private var changes = 0
     /// After every change.
     private func touched(counts: Bool = true) {
+        if counts { changes += 1 }
         if counts, origin != nil, origin?.isChanged == false { origin!.isChanged = true }
         keeper.changed(Work(editor.picture, film: film, origin: origin))
         copy?.store.tick()
@@ -259,13 +273,13 @@ enum Tool: String, CaseIterable {
             painter.settle()
             guard !isFull() else { return }
             isWorking = true
-            let p = editor.picture
+            let p = editor.picture, version = editor.version
             jobs.async { [weak self] in
                 let r = Result { try p.lift(store) }
                 Task { @MainActor in
                     guard let self else { return }
                     switch r {
-                    case .success(let l): if self.tool == .move { self.lifted = l; self.form = Form(l.box); self.canvas()?.overlay.needsDisplay = true }
+                    case .success(let l): if self.tool == .move { self.lifted = l; self.liftedFrom = version; self.form = Form(l.box); self.canvas()?.overlay.needsDisplay = true }
                     case .failure(let e): self.say((e as? Trouble)?.text ?? e.localizedDescription)
                     }
                     self.ended(lifts: false)
@@ -297,6 +311,7 @@ enum Tool: String, CaseIterable {
     }
     func leaveMoving() {
         guard let l = lifted, let f = form else { return }
+        let from = liftedFrom
         lifted = nil; form = nil; wantsLaying = false
         canvas()?.overlay.needsDisplay = true
         if f == Form(l.box) { painter.show(editor.picture, nil, choice: true); return liftAgain() }
@@ -308,7 +323,8 @@ enum Tool: String, CaseIterable {
                 let p = l.laid(f, store)
                 Task { @MainActor in
                     guard let self else { return }
-                    self.commit("Move", p)
+                    // Never over something newer
+                    if self.editor.version == from { self.commit("Move", p) }
                     self.painter.show(self.editor.picture, nil, choice: true)
                     self.ended()
                 }
@@ -351,7 +367,7 @@ enum Tool: String, CaseIterable {
         film = w.film; origin = w.origin
         keeper.open(c)
         page = .paint
-        lifted = nil; form = nil; crop = nil
+        rest = nil; lifted = nil; form = nil; crop = nil
         if tool == .move || tool == .crop { tool = .brush }
         painter.show(w.picture, nil, choice: true)
         canvas()?.opened()
@@ -397,9 +413,12 @@ enum Tool: String, CaseIterable {
         let r = await Self.apart { Result { try WorkCopy.reopen(l.folder) } }
         switch r {
         case .success(let r):
-            place(r.copy, r.work, isNew: false)
+            // An incomplete painting never goes back over its complete file
+            var w = r.work
+            if r.missing > 0 { w.origin = nil }
+            place(r.copy, w, isNew: r.missing > 0)
             lefts.removeAll { $0.id == l.id }
-            if r.missing > 0 { tell("Some small parts of this painting are missing.", "\(r.missing) pieces of 128 × 128 dots could not be read and are empty now. Everything else is here.") }
+            if r.missing > 0 { tell("Some small parts of this painting are missing.", "\(r.missing) pieces of 128 × 128 dots could not be read and are empty now. Everything else is here." + (r.work.origin == nil ? "" : " It is a new painting now; the file it came from was not changed.")) }
         case .failure(let e): tell("“\(l.name)” could not be opened.", ((e as? Trouble)?.text ?? e.localizedDescription) + "\n\nNothing was deleted.")
         }
     }
@@ -408,7 +427,7 @@ enum Tool: String, CaseIterable {
         a.messageText = "Delete “\(l.name)”?"; a.informativeText = l.about.origin == nil ? "It was never saved as a file. This cannot be undone." : "Only the changes since it was last saved are deleted. The file stays."
         a.addButton(withTitle: "Delete").hasDestructiveAction = true; a.addButton(withTitle: "Cancel")
         guard ask(a) == .alertFirstButtonReturn else { return }
-        try? FileManager.default.removeItem(at: l.folder)
+        guard WorkCopy.delete(left: l.folder) else { return tell("“\(l.name)” was not deleted.", "It is open in another copy of the app.") }
         lefts.removeAll { $0.id == l.id }
     }
     private(set) var isOpening = false
@@ -418,6 +437,7 @@ enum Tool: String, CaseIterable {
     func open(_ u: URL, rescue: Bool = false) async {
         guard !isOpening else { return }
         if page == .paint, let o = origin, URL(fileURLWithPath: o.path).resolvingSymlinksInPath() == u.resolvingSymlinksInPath() { return }
+        if !rescue { let root = works; lefts = await Self.apart { WorkCopy.left(in: root) }.compactMap(Left.init) }
         if !rescue, let l = lefts.first(where: { $0.about.origin?.path == u.path && $0.about.origin?.isChanged == true }) {
             let a = NSAlert()
             a.messageText = "“\(l.name)” has changes that are not in the file yet."; a.informativeText = "The app kept them. Go on with them, or open the file as it was last saved? Nothing is deleted."
@@ -462,23 +482,30 @@ enum Tool: String, CaseIterable {
 
     enum Saved { case saved, stopped, failed }
     @ObservationIgnored private var saves = 0
+    /// The file that the user wanted without the lost parts, and how many were lost then.
+    @ObservationIgnored private var rest: (path: String, lost: Int)?
     /// Saves into a file. The painting can be worked on meanwhile.
-    func save(to u: URL, replacing: Bool) async -> Saved {
+    func save(to u: URL, replacing: Bool, isRest: Bool = false) async -> Saved {
         leaveMoving()
-        while isWorking { try? await Task.sleep(for: .milliseconds(10)) }
+        // One save after the other: the second must know the file that the first one made
+        while isWorking || isSaving { try? await Task.sleep(for: .milliseconds(10)) }
         guard page == .paint, let mine = copy else { return .failed }
         painter.settle()
         let isOwn = origin?.path == u.path, expected = isOwn ? origin?.stamp : nil
-        let w = Work(editor.picture, film: film), version = editor.version
-        saves += 1; defer { saves -= 1 }
+        let w = Work(editor.picture, film: film), version = changes
+        // What was lost is known to the user already, and this file is the one without it
+        if isOwn || isRest, let r = rest, r.path == u.path, r.lost == mine.store.lost { mine.store.acceptLoss() }
+        saves += 1
         progress = 0; busy = "Saving…"
         let count: @Sendable (Double) -> Void = { [weak self] p in Task { @MainActor in if self?.busy != nil { self?.progress = p } } }
         let r = await Self.apart { Result { try PaintingFile.save(w, to: u, expected: expected, replacing: replacing, progress: count) } }
+        saves -= 1
+        mine.store.acceptLoss(false)
         progress = nil; busy = nil
         guard copy === mine else { return .failed }
         switch r {
         case .success(let stamp):
-            origin = Origin(path: u.path, stamp: stamp, isChanged: editor.version != version)
+            origin = Origin(path: u.path, stamp: stamp, isChanged: changes != version)
             keeper.changed(Work(editor.picture, film: film, origin: origin))
             drawer.opened(u, w.picture.width, w.picture.height)
             say("Saved.")
@@ -494,8 +521,10 @@ enum Tool: String, CaseIterable {
             if t?.kind == .damaged, let s = copy?.store, s.lost > 0 {
                 a.informativeText = "Some parts of the painting could not be read back from the disk. The app can save the rest; the missing parts will be clear. Choose a new name, so that an older file stays complete."
                 a.addButton(withTitle: "Save the Rest…"); a.addButton(withTitle: "Cancel")
-                if ask(a) == .alertFirstButtonReturn { s.acceptLoss(); return await saveAs() }
-                return .failed
+                guard ask(a) == .alertFirstButtonReturn, let to = askPlace(name) else { return .stopped }
+                // Only for this one file, and only for what is known now
+                rest = (to.path, s.lost)
+                return await save(to: to, replacing: true, isRest: true)
             }
             a.addButton(withTitle: "Save as Another File…"); a.addButton(withTitle: "Cancel")
             return ask(a) == .alertFirstButtonReturn ? await saveAs() : .failed

@@ -108,9 +108,10 @@ private func trouble(_ body: () throws -> Void) -> Trouble.Kind? { do { try body
         mkfifo(f["pipe"].path, 0o600); #expect(trouble { _ = try PaintingFile.open(f["pipe"], s) } == .damaged)
     }
     /// A file made by hand, with right check numbers.
-    func made(_ info: String, _ before: [UInt8] = []) throws -> URL {
+    func made(_ info: String, _ before: [UInt8] = []) throws -> URL { try made(Array(info.utf8), before) }
+    func made(_ i: [UInt8], _ before: [UInt8] = []) throws -> URL {
         var d = Form1.magic + Form1.bytes(UInt32(1)) + before
-        let at = UInt64(d.count), i = Array(info.utf8)
+        let at = UInt64(d.count)
         d += Form1.bytes(Form1.Kind.info) + Form1.bytes(UInt32(0)) + Form1.bytes(UInt32(i.count)) + Form1.bytes(CRC.of(i)) + i
         let t = Form1.bytes(at) + Form1.bytes(UInt32(i.count + 16)); d += t + Form1.bytes(CRC.of(t)) + Form1.end
         let u = f["made.npaint"]; try Data(d).write(to: u); return u
@@ -130,6 +131,13 @@ private func trouble(_ body: () throws -> Void) -> Trouble.Kind? { do { try body
         let deep = String(repeating: #"{"id":1,"name":"","maskOn":true,"opacity":1,"blend":"normal","visible":true,"locked":false,"keepsClear":false,"clipped":false,"folded":false,"group":["#, count: 40) + String(repeating: "]}", count: 40)
         #expect(trouble { _ = try PaintingFile.open(try made(info(50, 50, layers: deep)), s) } == .tooLarge)
         #expect(trouble { _ = try PaintingFile.open(try made(String(repeating: "[", count: 3_000_000)), s) } == .tooLarge)
+        // The same depth hidden from the check by another way to write letters
+        let wide = "[\"\u{2261}\"," + String(repeating: "[", count: 200_000), pair = Array(wide.utf16).flatMap { [UInt8($0 & 255), UInt8($0 >> 8)] }
+        #expect(trouble { _ = try PaintingFile.open(try made(pair), s) } == .damaged)
+        // A playback that names one large picture again and again
+        let big = [UInt8](repeating: 1, count: 1_900_000), blob = Form1.bytes(Form1.Kind.blob) + Form1.bytes(UInt32(0)) + Form1.bytes(UInt32(big.count)) + Form1.bytes(CRC.of(big)) + big
+        let film = (0..<240).map { _ in #"{"at":16,"length":1900000}"# }.joined(separator: ",")
+        #expect(try PaintingFile.open(try made(info(50, 50, layers: layer(1), more: ",\"film\":[\(film)]"), blob), s).work.film.bytes <= Film.room)
         // A list that points at itself, outside, and at a tile of the wrong kind
         #expect(trouble { _ = try PaintingFile.open(try made(info(50, 50, layers: layer(1, #","dots":{"at":16,"blank":0}"#))), s) } == .damaged)
         #expect(trouble { _ = try PaintingFile.open(try made(info(50, 50, layers: layer(1, #","dots":{"at":18446744073709551615,"blank":0}"#))), s) } == .damaged)
@@ -214,6 +222,25 @@ private func trouble(_ body: () throws -> Void) -> Trouble.Kind? { do { try body
         let d = try WorkCopy.new(in: f.url, budget: few); d.store.refuses.withLock { $0 = true }
         let q = try made(d.store)
         #expect(everything(q) == look); #expect(d.store.resident > few); withExtendedLifetime(q) {}
+    }
+    @Test func aBadSpotOnTheDiskIsNoLossWhileTheDotsAreInMemory() throws {
+        let c = try WorkCopy.new(in: f.url), u = f["m.npaint"]
+        var p = Picture.new(600, 600); p.paint(.standard(.oil), .black, c.store, hand { V(50 + 500 * $0, 50 + 500 * $0) }); let look = everything(p)
+        try c.save(Work(p))
+        func junk() { for n in try! FileManager.default.contentsOfDirectory(atPath: c.folder.path) where n.hasPrefix("tiles-") { let h = open(c.folder.appendingPathComponent(n).path, O_WRONLY); var j = [UInt8](repeating: 7, count: 4000); pwrite(h, &j, 4000, 100); close(h) } }
+        junk(); try PaintingFile.save(Work(p), to: u, expected: nil)
+        #expect(c.store.lost == 0); #expect(everything(try PaintingFile.open(u, Store(folder: nil)).work.picture) == look)
+        // It goes to the disk again, at a good place
+        try c.save(Work(p)); c.store.tick(); c.store.trim(to: 0); #expect(everything(p) == look); #expect(c.store.lost == 0)
+        // Not in memory: the loss is counted when it is met, so the app can offer the rest
+        try c.save(Work(p)); c.store.tick(); c.store.trim(to: 0)
+        for n in try FileManager.default.contentsOfDirectory(atPath: c.folder.path) where n.hasPrefix("tiles-") { truncate(c.folder.appendingPathComponent(n).path, 200) }
+        #expect(trouble { try PaintingFile.save(Work(p), to: f["n.npaint"], expected: nil) } == .damaged); #expect(c.store.lost > 0)
+    }
+    @Test func onlyWhatNobodyHasOpenIsDeleted() throws {
+        var c: WorkCopy? = try WorkCopy.new(in: f.url); try c!.save(Work(Picture.new(50, 50))); let u = c!.folder
+        #expect(!WorkCopy.delete(left: u)); #expect(FileManager.default.fileExists(atPath: u.path))
+        c = nil; #expect(WorkCopy.delete(left: u)); #expect(!FileManager.default.fileExists(atPath: u.path))
     }
     @Test func lostPartsAreNotSavedSilently() throws {
         let c = try WorkCopy.new(in: f.url, budget: 1 << 20)

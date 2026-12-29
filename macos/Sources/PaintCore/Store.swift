@@ -100,9 +100,22 @@ public final class Tile: @unchecked Sendable {
         os_unfair_lock_lock(lock)
         let at = place, lost = isLost
         os_unfair_lock_unlock(lock)
-        if lost, !store.acceptsLoss { throw Trouble(.damaged, "A part of the painting could not be read back from the disk.") }
-        if let at, !lost { return try at.read() }
-        return read { Packed.make($0, channels: channels) }
+        if let at, !lost {
+            if let p = try? at.read() { return p }
+            // The place on the disk is bad. While the dots are in memory nothing is lost: they go to another place
+            os_unfair_lock_lock(lock)
+            let isHere = memory != nil && !isLost
+            if isHere, let place { place.segment.live(-Int(place.length)); self.place = nil }
+            os_unfair_lock_unlock(lock)
+            if isHere { store.renew(self) }
+        }
+        // Loads it when it is not here, and that counts what cannot be read
+        let p = read { Packed.make($0, channels: channels) }
+        os_unfair_lock_lock(lock)
+        let isGone = isLost
+        os_unfair_lock_unlock(lock)
+        if isGone, !store.acceptsLoss { throw Trouble(.damaged, "A part of the painting could not be read back from the disk.") }
+        return p
     }
     fileprivate func put(_ p: Place) {
         os_unfair_lock_lock(lock)
@@ -234,16 +247,17 @@ public final class Store: @unchecked Sendable {
     /// Tiles used after this call count as younger than those before.
     public func tick() { counts.withLock { $0.clock += 1 } }
     fileprivate func count(_ n: Int) { counts.withLock { $0.resident += n } }
-    fileprivate func lose() { counts.withLock { if !$0.accepts { $0.lost += 1 } } }
+    fileprivate func lose() { counts.withLock { $0.lost += 1 } }
     fileprivate func enrol(_ t: Tile) { counts.withLock { $0.all[t.id] = Weak(tile: t); if folder != nil { $0.fresh[t.id] = Weak(tile: t) } } }
+    fileprivate func renew(_ t: Tile) { counts.withLock { if folder != nil { $0.fresh[t.id] = Weak(tile: t) } } }
     fileprivate func forget(_ id: UInt64) { counts.withLock { $0.all[id] = nil; $0.fresh[id] = nil } }
 
     public var resident: Int { counts.withLock { $0.resident } }
-    /// Parts that could not be read back. Above zero, nothing may be saved over a file.
+    /// Parts that could not be read back. Above zero, nothing may be saved, unless the user accepts it.
     public var lost: Int { counts.withLock { $0.lost } }
-    /// The user knows about it and wants to keep the rest: lost parts are clear from now on.
-    public func acceptLoss() { counts.withLock { $0.lost = 0; $0.accepts = true } }
-    fileprivate var acceptsLoss: Bool { counts.withLock { $0.accepts } }
+    /// The user knows about it and wants to keep the rest: while it is on, lost parts are written as clear.
+    public func acceptLoss(_ on: Bool = true) { counts.withLock { $0.accepts = on } }
+    var acceptsLoss: Bool { counts.withLock { $0.accepts } }
     /// Bytes in memory that are not on the disk yet.
     public var unwritten: Int {
         let fresh = counts.withLock { Array($0.fresh.values) }

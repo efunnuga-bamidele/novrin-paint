@@ -45,6 +45,8 @@ public struct Stamp: Codable, Equatable, Sendable {
 /// Small pictures of how the painting was made.
 public struct Film: Sendable {
     public static let most = 240, side = 960
+    /// All of them together, in bytes.
+    public static let room = 25_000_000
     public internal(set) var frames: [Data] = []
     /// Every how many steps one is kept.
     public internal(set) var every = 1
@@ -55,7 +57,7 @@ public struct Film: Sendable {
     public mutating func add(_ d: Data) {
         guard d.count <= 2_000_000 else { return }
         frames.append(d)
-        if frames.count > Self.most { frames = frames.enumerated().filter { $0.offset % 2 == 1 }.map(\.element); every = min(every * 2, 1 << 20) }
+        while frames.count > Self.most || bytes > Self.room { frames = frames.enumerated().filter { $0.offset % 2 == 1 }.map(\.element); every = min(every * 2, 1 << 20) }
     }
     public var bytes: Int { frames.reduce(0) { $0 + $1.count } }
 }
@@ -139,6 +141,8 @@ final class In: @unchecked Sendable {
         let tail = try read(size - UInt64(Form1.tailLength), Form1.tailLength)
         guard Array(tail[16..<24]) == Form1.end, CRC.of(Array(tail[0..<12])) == Form1.number(tail, 12) else { throw bad }
         let r = try record(Form1.number(tail, 0), Form1.Kind.info, most: Limits.info)
+        // Our own letters never hold a zero. Others (UTF-16) would hide the depth from the next check
+        guard !r.data.contains(0) else { throw bad }
         // A reader that calls itself for each group must not be sent down for ever
         var deep = 0, inText = false, skip = false
         for b in r.data {
@@ -260,7 +264,7 @@ public enum PaintingFile {
         defer { if !isDone { unlink(new.path) } }
         try write(w, to: new, inWorkFolder: false) { progress?($0 * 0.8) }
         try check(new, against: w.picture)
-        if let s = w.picture.all.lazy.compactMap({ $0.sheet.tiles.lazy.compactMap { $0 }.first }).first?.store, s.lost > 0 { throw Trouble(.damaged, "A part of the painting could not be read back from the disk. The file was not touched.") }
+        if let s = w.picture.all.lazy.compactMap({ $0.sheet.tiles.lazy.compactMap { $0 }.first }).first?.store, s.lost > 0, !s.acceptsLoss { throw Trouble(.damaged, "A part of the painting could not be read back from the disk. The file was not touched.") }
         try mayReplace()
         // Rights and marks of the old file go with the new one
         var old = stat()
@@ -337,7 +341,7 @@ public enum PaintingFile {
         p.isOnMask = i.isOnMask && p[p.active]?.mask != nil
         var w = Work(p)
         w.film.every = min(max(i.filmEvery ?? 1, 1), 1 << 20)
-        for b in (i.film ?? []).prefix(Film.most) where b.length <= 2_000_000 { if let d = try? f.record(b.at, Form1.Kind.blob, most: 2_000_000).data { w.film.frames.append(Data(d)) } }
+        for b in (i.film ?? []).prefix(Film.most) where b.length <= 2_000_000 { if w.film.bytes + max(0, b.length) <= Film.room, let d = try? f.record(b.at, Form1.Kind.blob, most: 2_000_000).data, w.film.bytes + d.count <= Film.room { w.film.frames.append(Data(d)) } }
         w.origin = i.origin
         return (w, missing)
     }
